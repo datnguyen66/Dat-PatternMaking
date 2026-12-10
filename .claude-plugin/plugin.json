@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "Production pattern QA and grading for garment factories: read AAMA/ASTM DXF and RUL, read customer spec sheets (xlsx/csv), measure every POM in every size against spec with tolerance and shrinkage, seam walking, grade from the spec increments, correct points, export AAMA DXF + RUL and Excel reports. Kiểm tra rập theo thông số khách hàng và nhảy size.",
   "author": {
-    "name": "Dat-PatternMaking contributors"
+    "name": "Quang Đạt",
+    "url": "https://quangdat-pattern.netlify.app/"
   },
   "license": "MIT",
   "keywords": [

@@ -2,6 +2,8 @@
 
 [🇻🇳 Tiếng Việt](README.md) | **🇬🇧 English**
 
+👤 **Author:** [Quang Đạt](https://quangdat-pattern.netlify.app/)
+
 A skill for AI agents (Claude Code and any agent that reads skills) that **checks production patterns against the customer's spec sheet** and **grades them from the spec**, then exports the patterns for production.
 
 Give the agent the customer's DXF pattern and the spec sheet (Excel/CSV). The agent will:
@@ -135,6 +137,11 @@ skills/dat-pattern-making/
 - How a POM is measured depends on the customer's definition. The POM map is drafted by the agent and confirmed by the user; it is the part that needs the closest review.
 - Reference values in `references/` (tolerances, ease, increments) are common trade practice, not standards. The customer's spec and rules always win.
 - A pattern that passes the numeric checks still needs a sample before bulk cutting.
+
+## Author
+
+This skill and repository were created by **[Quang Đạt](https://quangdat-pattern.netlify.app/)**.
+Website: [https://quangdat-pattern.netlify.app/](https://quangdat-pattern.netlify.app/)
 
 ## Licence and credits
 

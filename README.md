@@ -2,6 +2,8 @@
 
 **🇻🇳 Tiếng Việt** | [🇬🇧 English](README.en.md)
 
+👤 **Tác giả:** [Quang Đạt](https://quangdat-pattern.netlify.app/)
+
 Skill cho AI agent (Claude Code và các agent đọc được skill) để **kiểm tra rập sản xuất theo bảng thông số khách hàng** và **nhảy size theo thông số**, rồi xuất rập cho sản xuất.
 
 Bạn đưa cho agent file rập DXF của khách và bảng thông số (Excel/CSV). Agent sẽ:
@@ -133,6 +135,11 @@ skills/dat-pattern-making/
 - Cách đo POM phụ thuộc định nghĩa của khách. Map đo do agent và người dùng lập và xác nhận; đây là chỗ cần kiểm tra kỹ nhất.
 - Giá trị tham khảo (dung sai, cử động, bước nhảy) trong `references/` là thực hành thông dụng, không phải tiêu chuẩn. Bảng thông số và quy định của khách luôn thắng.
 - Rập đã qua kiểm tra số vẫn cần may mẫu trước khi cắt hàng loạt.
+
+## Tác giả
+
+Skill và repo này do **[Quang Đạt](https://quangdat-pattern.netlify.app/)** xây dựng.
+Website: [https://quangdat-pattern.netlify.app/](https://quangdat-pattern.netlify.app/)
 
 ## Giấy phép và ghi công
 
