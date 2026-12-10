@@ -1,0 +1,15 @@
+{
+ "_readme": "Ten layer trong DXF -> so layer ASTM. 1 duong cat, 4 bam, 6 gap, 7 canh soi, 8 duong trong, 11 khoet, 13 khoan, 14 duong may, 15 chu thich.",
+ "CUT": 1,
+ "OUTLINE": 1,
+ "SEAM": 14,
+ "SEWLINE": 14,
+ "NOTCH": 4,
+ "NOTCHES": 4,
+ "GRAIN": 7,
+ "GRAINLINE": 7,
+ "DRILL": 13,
+ "FOLD": 6,
+ "INTERNAL": 8,
+ "TEXT": 15
+}

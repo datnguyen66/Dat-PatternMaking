@@ -1,0 +1,84 @@
+{
+ "_readme": "Mau quy tac nhay quan. Goc: giao duong ly chinh (crease) voi ngang day; vi tri goc nam o day/ly nen cac diem deu co dx, dy. p, q = phan nhay ra suon (0,5-0,6). Kiem tra lai giang, suon, day sau khi nhay.",
+ "name": "STYLE",
+ "unit": "cm",
+ "base": "32",
+ "sizes": [
+  "28",
+  "30",
+  "32",
+  "34",
+  "36"
+ ],
+ "frame": "grain",
+ "vars": {
+  "p": 0.55,
+  "q": 0.55
+ },
+ "pieces": {
+  "FRONT": {
+   "rules": {
+    "SIDE_WAIST": {
+     "dx": "WAIST/2*p",
+     "dy": "FRONT_RISE"
+    },
+    "CF_WAIST": {
+     "dx": "-WAIST/2*(1-p)",
+     "dy": "FRONT_RISE"
+    },
+    "CROTCH": {
+     "dx": "-THIGH/2*(1-q)",
+     "dy": 0
+    },
+    "HEM_IN": {
+     "dx": "-LEG_OPENING/4",
+     "dy": "-INSEAM"
+    },
+    "HEM_OUT": {
+     "dx": "LEG_OPENING/4",
+     "dy": "-INSEAM"
+    }
+   }
+  },
+  "BACK": {
+   "rules": {
+    "SIDE_WAIST": {
+     "dx": "WAIST/2*p",
+     "dy": "BACK_RISE"
+    },
+    "CB_WAIST": {
+     "dx": "-WAIST/2*(1-p)",
+     "dy": "BACK_RISE"
+    },
+    "CROTCH": {
+     "dx": "-THIGH/2*(1-q)",
+     "dy": 0
+    },
+    "HEM_IN": {
+     "dx": "-LEG_OPENING/4",
+     "dy": "-INSEAM"
+    },
+    "HEM_OUT": {
+     "dx": "LEG_OPENING/4",
+     "dy": "-INSEAM"
+    }
+   }
+  },
+  "WAISTBAND": {
+   "rules": {
+    "END_L": {
+     "dx": 0,
+     "dy": 0
+    },
+    "TOP_L": {
+     "dx": 0,
+     "dy": 0
+    },
+    "END_R": {
+     "dx": "WAIST*2",
+     "dy": 0
+    }
+   }
+  }
+ }
+}

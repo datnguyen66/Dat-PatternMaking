@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+"""Dat-PatternMaking command line: check production patterns against a customer spec and grade them.
+
+  datpm.py inspect  pattern.dxf                      what is in the file (pieces, sizes, layers, units)
+  datpm.py points   pattern.dxf --piece FRONT        numbered points of a piece, to name landmarks
+  datpm.py spec     spec.xlsx                        read and sanity-check the customer spec
+  datpm.py check    pattern.dxf --map m.json --spec spec.xlsx    full QA report (POM, grading, seams, integrity)
+  datpm.py grade    base.dxf --rules g.json --spec spec.xlsx     grade the base size, export DXF/RUL, re-check
+  datpm.py expand   base.dxf --rul file.rul          build all sizes from a base DXF + RUL table
+  datpm.py rules    graded.dxf                       extract grade rules from a graded nest + nest checks
+  datpm.py adjust   pattern.dxf --map m.json --moves fix.json [--spec s.xlsx]   correct points, re-check
+  datpm.py export   pieces.json --format dxf|svg     write pieces again (AAMA DXF, SVG)
+  datpm.py selftest                                  run the built-in test
+
+Python 3.9+, standard library only. Exit code 1 when a check is NOT READY.
+"""
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+import checks  # noqa: E402
+import dxfio  # noqa: E402
+import geom  # noqa: E402
+import grade  # noqa: E402
+import measure  # noqa: E402
+import report  # noqa: E402
+import spec as specmod  # noqa: E402
+from model import PatternSet, fmt, from_mm, norm_unit  # noqa: E402
+
+
+def load_pattern(path, a):
+    lm = None
+    if getattr(a, "layer_map", None):
+        with open(a.layer_map, encoding="utf-8") as f:
+            lm = json.load(f)
+    sizes = [s.strip() for s in a.sizes.split(",")] if getattr(a, "sizes", None) else None
+    if str(path).lower().endswith(".json"):
+        ps = PatternSet.load(path)
+        ps.meta.setdefault("file", path)
+        if sizes:
+            ps.order_sizes(sizes)
+        return ps
+    ps = dxfio.read_pattern(path, layer_map=lm, units=getattr(a, "units", None), size_list=sizes,
+                            rul=getattr(a, "rul", None))
+    return ps
+
+
+def outdir(a, default):
+    d = a.out or default
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------- inspect
+def cmd_inspect(a):
+    ps = load_pattern(a.file, a)
+    u = norm_unit(a.unit or "cm")
+    print("File: %s" % a.file)
+    print("DXF unit: %s (%s)" % (ps.source_unit, ps.units_note))
+    print("Style: %s | sample size: %s | grade table: %s" % (ps.style or "-", ps.sample_size or "-", ps.grade_table or "-"))
+    print("Layers: %s" % ", ".join("%s%s" % (l, "=" + dxfio.LAYER_NAMES[int(l)] if l.isdigit() and int(l) in dxfio.LAYER_NAMES else "") for l in ps.meta.get("layers", [])))
+    print("Sizes (%d): %s" % (len(ps.sizes), ", ".join(ps.sizes)))
+    print("Pieces (%d names, %d piece-sizes)" % (len(ps.piece_names()), len(ps.pieces)))
+    print()
+    head = ["Piece", "Size", "Qty", "Mat", "Pts", "Turn", "Notch", "Grade#", "Sew", "Grain", "Perim " + u, "Area cm2", "W x H " + u]
+    rows = []
+    for nm in ps.piece_names():
+        for p in sorted(ps.by_name(nm), key=lambda p: ps.sizes.index(p.size) if p.size in ps.sizes else 0):
+            fb = p.framed_boundary()
+            bb = geom.bbox(fb)
+            rows.append([p.name, p.size, p.qty or "-", p.material or "-", len(p.boundary), len(p.turn), len(p.notches),
+                         len(p.grade), len(p.sew), "yes" if p.grain else "NO", fmt(p.perimeter(), u),
+                         "%.1f" % (p.area() / 100), "%s x %s" % (fmt(bb[2] - bb[0], u), fmt(bb[3] - bb[1], u))])
+    widths = [max(len(str(r[i])) for r in rows + [head]) for i in range(len(head))]
+    print("  ".join(str(h).ljust(w) for h, w in zip(head, widths)))
+    for r in rows:
+        print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
+    if ps.warnings:
+        print("\nWarnings:")
+        for w in ps.warnings:
+            print("  ! " + w)
+    if ps.rules:
+        print("\nRUL table loaded: %d rules" % len(ps.rules))
+    d = outdir(a, "out_inspect")
+    ps.save(os.path.join(d, "pieces.json"))
+    for nm in ps.piece_names():
+        pcs = sorted(ps.by_name(nm), key=lambda p: ps.sizes.index(p.size) if p.size in ps.sizes else 0)
+        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), pcs, title="%s: %s" % (nm, ", ".join(p.size for p in pcs)))
+    print("\nWritten: %s/pieces.json and one nest_<piece>.svg per piece (1:1, grain vertical)" % d)
+    return 0
+
+
+def safe(s):
+    return "".join(c if c.isalnum() or c in "-_" else "_" for c in str(s))
+
+
+# ---------------------------------------------------------------- points
+def cmd_points(a):
+    ps = load_pattern(a.file, a)
+    u = norm_unit(a.unit or "cm")
+    names = [a.piece] if a.piece else ps.piece_names()
+    size = a.size or ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+    d = outdir(a, "out_points")
+    for nm in names:
+        R = measure.Resolver(ps, {"unit": u, "points": {}, "poms": {}, "base_size": size})
+        try:
+            f = R.framed(nm, size)
+        except measure.MapError as e:
+            print("!! %s" % e)
+            continue
+        p = f["piece"]
+        pts = f["pts"]
+        cum = geom.cumulative(pts)
+        print("\n== %s size %s (%d points, frame: %s; coordinates in %s, Y = grain direction)" % (p.name, p.size, len(pts), f["frame"], u))
+        print("  idx  type   x         y         arc       angle  rule")
+        for i, q in enumerate(pts):
+            ty = "TURN" if i in p.turn else "curve"
+            if a.turns_only and ty != "TURN":
+                continue
+            print("  %-4d %-6s %-9s %-9s %-9s %-6.0f %s" % (i, ty, fmt(q[0], u), fmt(q[1], u), fmt(cum[i], u), geom.angle_at(pts, i), p.grade.get(i, "")))
+        for i, n in enumerate(f["notches"]):
+            print("  notch %-3d at (%s, %s) arc %s rule %s" % (i, fmt(n["pt"][0], u), fmt(n["pt"][1], u), fmt(n["s"], u), n.get("rule") or "-"))
+        ex = {}
+        for k, v in measure.DIRECTIONS.items():
+            n = (v[0] ** 2 + v[1] ** 2) ** 0.5
+            ex[k] = max(range(len(pts)), key=lambda i: pts[i][0] * v[0] / n + pts[i][1] * v[1] / n)
+        print("  extremes: " + ", ".join("%s=%d" % (k, v) for k, v in ex.items()))
+        report.svg_overlay(os.path.join(d, "points_%s_%s.svg" % (safe(p.name), safe(p.size))), [p], show_index=True,
+                           title="%s %s: point numbers (black = turn point)" % (p.name, p.size))
+    print("\nSVG with numbered points written to %s/" % d)
+    return 0
+
+
+# ---------------------------------------------------------------- spec
+def cmd_spec(a):
+    sp = specmod.load(a.file, unit=a.unit, sizes=a.sizes, sheet=a.sheet, header_row=a.header_row)
+    specmod.check(sp)
+    d = outdir(a, "out_spec")
+    specmod.save(sp, os.path.join(d, "spec.json"))
+    md = specmod.to_markdown(sp)
+    with open(os.path.join(d, "spec_check.md"), "w", encoding="utf-8") as f:
+        f.write(md)
+    print(md)
+    print("Written: %s/spec.json, %s/spec_check.md" % (d, d))
+    return 1 if any(i["level"] == "FAIL" for i in sp["issues"]) else 0
+
+
+def load_spec(a):
+    if not getattr(a, "spec", None):
+        return None
+    sp = specmod.load(a.spec, unit=getattr(a, "spec_unit", None), sizes=getattr(a, "spec_sizes", None),
+                      sheet=getattr(a, "sheet", None), header_row=getattr(a, "header_row", None))
+    specmod.check(sp)
+    return sp
+
+
+# ---------------------------------------------------------------- check
+def run_check(ps, pmap, sp, a, d, title="Pattern check"):
+    u = norm_unit(a.unit or (sp["unit"] if sp else pmap.get("unit", "cm")))
+    sizes = ps.sizes
+    if sp:
+        missing = [s for s in sp["sizes"] if s not in ps.sizes]
+        extra = [s for s in ps.sizes if s not in sp["sizes"]]
+        if missing:
+            print("! sizes in the spec but not in the pattern: %s" % ", ".join(missing))
+        if extra:
+            print("! sizes in the pattern but not in the spec: %s" % ", ".join(extra))
+        order = [s for s in sp["sizes"] if s in ps.sizes] + [s for s in ps.sizes if s not in sp["sizes"]]
+        ps.sizes = order
+        sizes = order
+    res = measure.run(ps, pmap, sp, sizes, default_tol=a.default_tol) if pmap else None
+    issues = [] if a.no_integrity else checks.run(ps)
+    if sp:
+        for i in sp.get("issues", []):
+            if i["level"] in ("FAIL", "WARN"):
+                issues.append({"level": "WARN" if i["level"] == "WARN" else "FAIL", "piece": "SPEC " + i["code"], "size": "", "msg": i["msg"]})
+    if a.nest and len(ps.sizes) > 1:
+        for i in grade.nest_checks(ps):
+            issues.append({"level": i["level"], "piece": i["piece"], "size": "", "msg": i["msg"]})
+    md = report.markdown(ps, res or {"rows": [], "grade": [], "seams": [], "notes": [], "errors": [], "base": ps.sample_size, "ptol_mm": 0},
+                         issues, sp, u, title)
+    with open(os.path.join(d, "report.md"), "w", encoding="utf-8") as f:
+        f.write(md)
+    sheets = []
+    if res:
+        sheets.append(("Summary", *report.pivot(res, u, sizes)))
+        sheets.append(("POM detail", *report.pom_table(res, u)))
+        sheets.append(("Grading", *report.grade_table(res, u)))
+        if res["seams"]:
+            sheets.append(("Seam walk", *report.seam_table(res, u)))
+        report.write_csv(os.path.join(d, "measurements.csv"), *report.pom_table(res, u))
+        report.write_csv(os.path.join(d, "grading.csv"), *report.grade_table(res, u))
+        if res["seams"]:
+            report.write_csv(os.path.join(d, "seams.csv"), *report.seam_table(res, u))
+    sheets.append(("Issues", *report.issue_table(issues)))
+    report.write_csv(os.path.join(d, "issues.csv"), *report.issue_table(issues))
+    report.write_xlsx(os.path.join(d, "report.xlsx"), sheets)
+    for nm in ps.piece_names():
+        pcs = sorted(ps.by_name(nm), key=lambda p: sizes.index(p.size) if p.size in sizes else 0)
+        pts = {}
+        if res and pmap:
+            R = res["resolver"]
+            for alias, defs in pmap.get("points", {}).items():
+                try:
+                    if R.piece_name(alias) != nm:
+                        continue
+                    for pn in defs:
+                        try:
+                            pts[pn] = R.point(alias, pn, R.base)["pt"]
+                        except Exception:
+                            pass
+                except measure.MapError:
+                    pass
+        base_first = sorted(pcs, key=lambda p: 0 if res and p.size == res["base"] else 1)
+        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), base_first, points=pts,
+                           title="%s: %s (named points on base %s)" % (nm, ", ".join(p.size for p in base_first), res["base"] if res else ""))
+    print(md)
+    print("Written to %s/: report.md, report.xlsx, measurements.csv, grading.csv, seams.csv, issues.csv, nest_<piece>.svg" % d)
+    return 0 if "**Verdict: PASS**" in md else 1
+
+
+def cmd_check(a):
+    ps = load_pattern(a.file, a)
+    if a.rul or ps.rules:
+        sizes = [s.strip() for s in a.sizes.split(",")] if a.sizes else None
+        info = dxfio.read_rul(a.rul, ps.source_unit) if a.rul else None
+        if info:
+            sizes = sizes or info["sizes"]
+            ps = grade.expand_rul(ps, info["rules_mm"], sizes, info["sample"] or ps.sample_size)
+            ps.meta = {"file": a.file + " + " + a.rul}
+            ps.source_unit = info["unit"]
+            ps.units_note = "from RUL"
+    pmap = measure.load_map(a.map) if a.map else None
+    sp = load_spec(a)
+    d = outdir(a, "out_check")
+    return run_check(ps, pmap, sp, a, d)
+
+
+# ---------------------------------------------------------------- grade
+def cmd_grade(a):
+    ps = load_pattern(a.file, a)
+    g = grade.load_rules(a.rules)
+    sp = load_spec(a)
+    pmap = measure.load_map(a.map) if a.map else None
+    sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else None
+    out, rep = grade.apply(ps, g, pmap, sp, sizes, a.base)
+    d = outdir(a, "out_grade")
+    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
+    out.meta = {"file": os.path.join(d, "graded_nest.dxf")}
+    out.source_unit = ou
+    out.units_note = "written by datpm"
+    out.save(os.path.join(d, "graded_pieces.json"))
+    dxfio.write_pattern(out, os.path.join(d, "graded_nest.dxf"), unit=ou)
+    base_only = PatternSet()
+    base_only.style, base_only.sample_size, base_only.sizes = out.style, out.sample_size, [out.sample_size]
+    base_only.pieces = [p for p in out.pieces if p.size == out.sample_size]
+    base_only.grade_table = out.grade_table
+    dxfio.write_pattern(base_only, os.path.join(d, "base_with_rules.dxf"), unit=ou, with_grade=True)
+    dxfio.write_rul(os.path.join(d, "base_with_rules.rul"), out.sizes, out.sample_size, rep["rules_mm"], ou, out.grade_table)
+    with open(os.path.join(d, "grade_report.json"), "w", encoding="utf-8") as f:
+        json.dump({"warnings": rep["warnings"], "pieces": rep["pieces"],
+                   "per_break": {k: v for k, v in rep["per_break"].items()}}, f, ensure_ascii=False, indent=1)
+    print("Graded %d pieces into sizes %s (base %s)" % (len(base_only.pieces), ", ".join(out.sizes), out.sample_size))
+    for w in rep["warnings"]:
+        print("  ! " + w)
+    print("Written to %s/: graded_nest.dxf (every size as its own block), base_with_rules.dxf + base_with_rules.rul "
+          "(AAMA base size + grade rule table), graded_pieces.json, grade_report.json" % d)
+    if pmap or sp:
+        a.nest = True
+        return run_check(out, pmap, sp, a, d, "Graded pattern check")
+    return 0
+
+
+def cmd_expand(a):
+    ps = load_pattern(a.file, a)
+    info = dxfio.read_rul(a.rul, a.units or ps.source_unit)
+    for w in info.get("warnings", []):
+        print("! " + w)
+    sizes = [s.strip() for s in a.sizes.split(",")] if a.sizes else info["sizes"]
+    out = grade.expand_rul(ps, info["rules_mm"], sizes, info["sample"] or ps.sample_size)
+    d = outdir(a, "out_expand")
+    out.save(os.path.join(d, "pieces.json"))
+    dxfio.write_pattern(out, os.path.join(d, "expanded_nest.dxf"), unit="in" if info["unit"] == "in" else "mm")
+    for w in out.warnings:
+        print("! " + w)
+    for nm in out.piece_names():
+        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), out.by_name(nm), title=nm)
+    print("Expanded %d base pieces into %d sizes: %s/expanded_nest.dxf, pieces.json, nest_<piece>.svg" % (
+        len(out.piece_names()), len(sizes), d))
+    return 0
+
+
+def cmd_rules(a):
+    ps = load_pattern(a.file, a)
+    base = a.base or ps.sample_size or ps.sizes[len(ps.sizes) // 2]
+    ex = grade.extract_rules(ps, base)
+    d = outdir(a, "out_rules")
+    u = norm_unit(a.unit or "cm")
+    rows = []
+    rules_mm = {}
+    rid = 0
+    for nm, r in ex.items():
+        if not r["ok"]:
+            print("! %s: %s" % (nm, r["msg"]))
+            continue
+        bp = ps.get(nm, base)
+        for k in sorted(r["vertex_deltas"]):
+            rid += 1
+            rules_mm[str(rid)] = r["vertex_deltas"][k]
+            if k in bp.turn or a.all_points:
+                rows.append([nm, k, "TURN" if k in bp.turn else "curve", rid] +
+                            ["%s,%s" % (fmt(r["vertex_deltas"][k][s][0], u), fmt(r["vertex_deltas"][k][s][1], u)) if s in r["vertex_deltas"][k] else "" for s in ps.sizes])
+    report.write_csv(os.path.join(d, "grade_rules.csv"), ["Piece", "Vertex", "Type", "Rule"] + ["%s dx,dy (%s)" % (s, u) for s in ps.sizes], rows)
+    dxfio.write_rul(os.path.join(d, "extracted.rul"), ps.sizes, base, rules_mm, "in" if ps.source_unit == "in" else "mm")
+    issues = grade.nest_checks(ps, base)
+    print("Grade rules relative to base %s (file axes, %s), turn points:" % (base, u))
+    print(report.md_table(["Piece", "Vertex", "Type", "Rule"] + ps.sizes, rows[:200]))
+    print("\nNest checks:")
+    for i in issues:
+        print("  %s %s: %s" % (i["level"], i["piece"], i["msg"]))
+    if not issues:
+        print("  none")
+    print("\nWritten: %s/grade_rules.csv, %s/extracted.rul" % (d, d))
+    return 0
+
+
+def cmd_adjust(a):
+    ps = load_pattern(a.file, a)
+    pmap = measure.load_map(a.map)
+    with open(a.moves, encoding="utf-8") as f:
+        adj = json.load(f)
+    out, log = grade.adjust(ps, adj, pmap)
+    d = outdir(a, "out_adjust")
+    for l in log:
+        print("  " + l)
+    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
+    out.save(os.path.join(d, "adjusted_pieces.json"))
+    dxfio.write_pattern(out, os.path.join(d, "adjusted.dxf"), unit=ou)
+    print("Written %s/adjusted.dxf and adjusted_pieces.json (the original file is unchanged)" % d)
+    if a.spec:
+        out.meta["file"] = os.path.join(d, "adjusted.dxf")
+        return run_check(out, pmap, load_spec(a), a, d, "Adjusted pattern check")
+    return 0
+
+
+def cmd_export(a):
+    ps = load_pattern(a.file, a)
+    d = outdir(a, "out_export")
+    if a.format == "dxf":
+        p = os.path.join(d, "pattern.dxf")
+        dxfio.write_pattern(ps, p, unit=norm_unit(a.dxf_unit or "mm"))
+        print("Written %s" % p)
+    else:
+        for nm in ps.piece_names():
+            report.svg_overlay(os.path.join(d, "%s.svg" % safe(nm)), ps.by_name(nm), title=nm)
+        print("Written one SVG per piece in %s" % d)
+    return 0
+
+
+def cmd_selftest(a):
+    test = os.path.join(HERE, "..", "tests", "test_datpm.py")
+    if not os.path.exists(test):
+        print("!! tests/test_datpm.py not found next to scripts/")
+        return 2
+    import subprocess
+    return subprocess.call([sys.executable, test])
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="datpm", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, pattern=True):
+        if pattern:
+            p.add_argument("file")
+            p.add_argument("--units", help="unit of the DXF coordinates if not detected: mm, cm, in")
+            p.add_argument("--layer-map", help="JSON {layer name: ASTM layer number} for named layers")
+            p.add_argument("--sizes", help="size order, comma separated (also used to read sizes from block names)")
+            p.add_argument("--rul", help="RUL grade rule table that goes with the DXF")
+        p.add_argument("--out", help="output folder")
+        p.add_argument("--unit", help="unit for reports: cm, mm, in")
+
+    p = sub.add_parser("inspect")
+    common(p)
+    p.set_defaults(fn=cmd_inspect)
+    p = sub.add_parser("points")
+    common(p)
+    p.add_argument("--piece")
+    p.add_argument("--size")
+    p.add_argument("--turns-only", action="store_true")
+    p.set_defaults(fn=cmd_points)
+    p = sub.add_parser("spec")
+    p.add_argument("file")
+    p.add_argument("--unit", help="unit of the spec values if the sheet does not say: cm or in")
+    p.add_argument("--sizes", help="size column labels, comma separated, if not detected")
+    p.add_argument("--sheet", help="sheet name or number (xlsx)")
+    p.add_argument("--header-row", type=int, help="row number of the size header")
+    p.add_argument("--out")
+    p.set_defaults(fn=cmd_spec)
+
+    def specargs(p):
+        p.add_argument("--spec", help="customer spec: xlsx, csv or spec.json")
+        p.add_argument("--spec-unit", help="unit of the spec if the sheet does not say")
+        p.add_argument("--spec-sizes", help="size labels of the spec if not detected")
+        p.add_argument("--sheet")
+        p.add_argument("--header-row", type=int)
+        p.add_argument("--map", help="POM map JSON: how each POM is measured on the pattern")
+        p.add_argument("--default-tol", type=float, help="tolerance for POMs without one (spec unit)")
+        p.add_argument("--no-integrity", action="store_true", help="skip piece integrity checks")
+        p.add_argument("--nest", action="store_true", help="also check the graded nest (increments, crossings)")
+
+    p = sub.add_parser("check")
+    common(p)
+    specargs(p)
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("measure")
+    common(p)
+    specargs(p)
+    p.set_defaults(fn=lambda a: (setattr(a, "no_integrity", True), cmd_check(a))[1])
+    p = sub.add_parser("grade")
+    common(p)
+    specargs(p)
+    p.add_argument("--rules", required=True, help="grade rules JSON")
+    p.add_argument("--base", help="base (sample) size")
+    p.add_argument("--grade-sizes", help="sizes to produce, comma separated (default: rules or spec sizes)")
+    p.add_argument("--dxf-unit", help="unit of the written DXF/RUL: mm (default) or in")
+    p.set_defaults(fn=cmd_grade)
+    p = sub.add_parser("expand")
+    common(p)
+    p.set_defaults(fn=cmd_expand)
+    p = sub.add_parser("rules")
+    common(p)
+    p.add_argument("--base")
+    p.add_argument("--all-points", action="store_true", help="list curve points too")
+    p.set_defaults(fn=cmd_rules)
+    p = sub.add_parser("adjust")
+    common(p)
+    specargs(p)
+    p.add_argument("--moves", required=True, help="JSON of point moves (see references/pom-map-format.md)")
+    p.add_argument("--dxf-unit")
+    p.set_defaults(fn=cmd_adjust)
+    p = sub.add_parser("export")
+    common(p)
+    p.add_argument("--format", choices=["dxf", "svg"], default="dxf")
+    p.add_argument("--dxf-unit")
+    p.set_defaults(fn=cmd_export)
+    p = sub.add_parser("selftest")
+    p.set_defaults(fn=cmd_selftest)
+    a = ap.parse_args(argv)
+    try:
+        return a.fn(a)
+    except (ValueError, measure.MapError, FileNotFoundError, KeyError) as e:
+        print("!! %s: %s" % (type(e).__name__, e))
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

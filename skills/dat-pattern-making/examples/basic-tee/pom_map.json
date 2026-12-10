@@ -1,0 +1,300 @@
+{
+ "unit": "cm",
+ "frame": "grain",
+ "base_size": "M",
+ "pattern_tolerance": 0.2,
+ "seam_tolerance": 0.1,
+ "shrinkage": {
+  "warp": 0,
+  "weft": 0,
+  "method": "multiply"
+ },
+ "points": {
+  "FRONT": {
+   "CF_HEM": {
+    "vertex": 0
+   },
+   "SIDE_HEM": {
+    "vertex": 1
+   },
+   "UA": {
+    "vertex": 2
+   },
+   "SP": {
+    "vertex": 12
+   },
+   "SNP": {
+    "vertex": 13
+   },
+   "CF_NECK": {
+    "vertex": 23
+   }
+  },
+  "BACK": {
+   "CF_HEM": {
+    "vertex": 0
+   },
+   "SIDE_HEM": {
+    "vertex": 1
+   },
+   "UA": {
+    "vertex": 2
+   },
+   "SP": {
+    "vertex": 12
+   },
+   "SNP": {
+    "vertex": 13
+   },
+   "CF_NECK": {
+    "vertex": 23
+   }
+  },
+  "SLEEVE": {
+   "HEM_L": {
+    "vertex": 0
+   },
+   "HEM_R": {
+    "vertex": 1
+   },
+   "UA_R": {
+    "vertex": 2
+   },
+   "CAP_TOP": {
+    "vertex": 12
+   },
+   "UA_L": {
+    "vertex": 22
+   }
+  }
+ },
+ "poms": {
+  "A": {
+   "desc": "1/2 Chest at underarm",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "width",
+     "piece": "FRONT",
+     "at": "UA",
+     "line": "sew"
+    },
+    {
+     "op": "width",
+     "piece": "BACK",
+     "at": "UA",
+     "line": "sew"
+    }
+   ]
+  },
+  "B": {
+   "desc": "Body length from HPS",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "dy",
+     "piece": "FRONT",
+     "from": "SNP",
+     "to": "CF_HEM",
+     "line": "sew"
+    }
+   ]
+  },
+  "C": {
+   "desc": "Across shoulder",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "BACK",
+     "from": "CF_NECK",
+     "to": "SP",
+     "line": "sew",
+     "factor": 2
+    }
+   ]
+  },
+  "D": {
+   "desc": "Neck width",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "FRONT",
+     "from": "CF_NECK",
+     "to": "SNP",
+     "line": "sew",
+     "factor": 2
+    }
+   ]
+  },
+  "E": {
+   "desc": "Front neck drop",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "dy",
+     "piece": "FRONT",
+     "from": "SNP",
+     "to": "CF_NECK",
+     "line": "sew"
+    }
+   ]
+  },
+  "F": {
+   "desc": "1/2 Bottom",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "FRONT",
+     "from": "CF_HEM",
+     "to": "SIDE_HEM",
+     "line": "sew"
+    },
+    {
+     "op": "dx",
+     "piece": "BACK",
+     "from": "CF_HEM",
+     "to": "SIDE_HEM",
+     "line": "sew"
+    }
+   ]
+  },
+  "G": {
+   "desc": "Armhole curve",
+   "dir": "none",
+   "terms": [
+    {
+     "op": "path",
+     "piece": "FRONT",
+     "from": "UA",
+     "to": "SP",
+     "dir": "forward",
+     "line": "sew"
+    },
+    {
+     "op": "path",
+     "piece": "BACK",
+     "from": "UA",
+     "to": "SP",
+     "dir": "forward",
+     "line": "sew"
+    }
+   ]
+  },
+  "H": {
+   "desc": "Sleeve length",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "dy",
+     "piece": "SLEEVE",
+     "from": "CAP_TOP",
+     "to": "HEM_R",
+     "line": "sew"
+    }
+   ]
+  },
+  "I": {
+   "desc": "1/2 Bicep",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "SLEEVE",
+     "from": "UA_L",
+     "to": "UA_R",
+     "line": "sew",
+     "factor": 0.5
+    }
+   ]
+  },
+  "J": {
+   "desc": "1/2 Sleeve opening",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "SLEEVE",
+     "from": "HEM_L",
+     "to": "HEM_R",
+     "line": "sew",
+     "factor": 0.5
+    }
+   ]
+  }
+ },
+ "seams": [
+  {
+   "name": "Side seam F/B",
+   "a": {
+    "piece": "FRONT",
+    "from": "UA",
+    "to": "SIDE_HEM",
+    "line": "sew"
+   },
+   "b": {
+    "piece": "BACK",
+    "from": "UA",
+    "to": "SIDE_HEM",
+    "line": "sew"
+   },
+   "ease": 0,
+   "tol": 0.1
+  },
+  {
+   "name": "Shoulder F/B",
+   "a": {
+    "piece": "FRONT",
+    "from": "SNP",
+    "to": "SP",
+    "line": "sew"
+   },
+   "b": {
+    "piece": "BACK",
+    "from": "SNP",
+    "to": "SP",
+    "line": "sew"
+   },
+   "ease": 0,
+   "tol": 0.1
+  },
+  {
+   "name": "Sleeve cap / armhole",
+   "a": {
+    "piece": "SLEEVE",
+    "from": "UA_R",
+    "to": "UA_L",
+    "via": "CAP_TOP",
+    "line": "sew"
+   },
+   "b": {
+    "terms": [
+     {
+      "piece": "FRONT",
+      "from": "UA",
+      "to": "SP",
+      "dir": "forward",
+      "line": "sew"
+     },
+     {
+      "piece": "BACK",
+      "from": "UA",
+      "to": "SP",
+      "dir": "forward",
+      "line": "sew"
+     }
+    ]
+   },
+   "ease": {
+    "S": 0.3,
+    "M": 0.5,
+    "L": 0.7,
+    "XL": 0.8
+   },
+   "tol": 0.1,
+   "notches": false
+  }
+ ]
+}

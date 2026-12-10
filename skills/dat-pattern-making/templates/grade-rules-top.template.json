@@ -1,0 +1,101 @@
+{
+ "_readme": "Mau quy tac nhay ao (nua than gap vai, goc tai CF/CB lai; tay goc tai lai giua). Bien thuc te: ma POM trong bang thong so. Dac ta: references/grade-rules-format.md, nguyen tac: references/grading.md",
+ "name": "STYLE",
+ "unit": "cm",
+ "base": "M",
+ "sizes": [
+  "XS",
+  "S",
+  "M",
+  "L",
+  "XL"
+ ],
+ "frame": "grain",
+ "vars": {
+  "AD": 0.5,
+  "CH": 0.25,
+  "WL": 0.5
+ },
+ "pieces": {
+  "FRONT": {
+   "rules": {
+    "CF_HEM": {
+     "dx": 0,
+     "dy": 0
+    },
+    "SIDE_HEM": {
+     "dx": "SWEEP/2",
+     "dy": 0
+    },
+    "UA": {
+     "dx": "CHEST/2",
+     "dy": "LENGTH - AD"
+    },
+    "SP": {
+     "dx": "SHOULDER/2",
+     "dy": "LENGTH"
+    },
+    "SNP": {
+     "dx": "NECK_WIDTH/2",
+     "dy": "LENGTH"
+    },
+    "CF_NECK": {
+     "dx": 0,
+     "dy": "LENGTH - FND"
+    }
+   }
+  },
+  "BACK": {
+   "rules": {
+    "CB_HEM": {
+     "dx": 0,
+     "dy": 0
+    },
+    "SIDE_HEM": {
+     "dx": "SWEEP/2",
+     "dy": 0
+    },
+    "UA": {
+     "dx": "CHEST/2",
+     "dy": "LENGTH - AD"
+    },
+    "SP": {
+     "dx": "SHOULDER/2",
+     "dy": "LENGTH"
+    },
+    "SNP": {
+     "dx": "NECK_WIDTH/2",
+     "dy": "LENGTH"
+    },
+    "CB_NECK": {
+     "dx": 0,
+     "dy": "LENGTH - BND"
+    }
+   }
+  },
+  "SLEEVE": {
+   "rules": {
+    "HEM_L": {
+     "dx": "-OPENING",
+     "dy": 0
+    },
+    "HEM_R": {
+     "dx": "OPENING",
+     "dy": 0
+    },
+    "UA_R": {
+     "dx": "BICEP",
+     "dy": "SLEEVE_LENGTH - CH"
+    },
+    "UA_L": {
+     "dx": "-BICEP",
+     "dy": "SLEEVE_LENGTH - CH"
+    },
+    "CAP_TOP": {
+     "dx": 0,
+     "dy": "SLEEVE_LENGTH"
+    }
+   }
+  }
+ }
+}

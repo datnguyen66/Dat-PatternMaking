@@ -1,0 +1,162 @@
+# Nhảy size (grading) theo bảng thông số khách hàng
+
+Nhảy size là **phân bổ bước nhảy của thông số thành phẩm cho các điểm góc của rập**, theo hai trục: X ngang canh sợi, Y dọc canh sợi. Có một điểm gốc đứng yên. Mỗi điểm góc dời (dx, dy) cho mỗi bước nhảy; các điểm cong dời theo tỷ lệ giữa hai điểm góc.
+
+Engine làm phần số học: cộng dồn từ size gốc, bước nhảy không đều, nội suy đường cong, đường may, bấm, xuất DXF/RUL. Phần **quyết định phân bổ** (bước nhảy ngực chia cho điểm nào, bao nhiêu) là kiến thức nghề, tóm tắt dưới đây.
+
+## 1. Các khái niệm
+
+- **Size gốc (base, sample size):** size đã duyệt mẫu, thường ở giữa dãy. Mọi size khác tính từ size gốc.
+- **Bước nhảy (increment, grade):** chênh lệch thông số giữa hai size liền nhau, lấy thẳng từ bảng spec (`datpm.py spec` in bảng này).
+- **Size break / nhảy giật:** bước nhảy thay đổi trong dãy, ví dụ S→M→L nhảy 4 cm ngực, L→XL→XXL nhảy 5 cm. Quy tắc viết theo biểu thức POM sẽ tự theo đúng từng bước.
+- **Điểm gốc (zero point):** điểm không dời. Chọn điểm gốc ảnh hưởng tới cách bộ nhảy chồng lên nhau (nest), **không** ảnh hưởng tới kích thước nếu quy tắc nhất quán.
+- **Quy tắc (grade rule):** cặp (dx, dy) cho mỗi bước nhảy, hoặc cộng dồn so với size gốc (cách RUL lưu).
+
+## 2. Chọn hệ trục và điểm gốc
+
+| Mảnh | Điểm gốc thông dụng | Lý do |
+|---|---|---|
+| Thân áo trước/sau | giao giữa trước/sau với đường ngực (hoặc giữa trước tại lai) | giữ đường giữa thẳng; ngực nhảy ra sườn, chiều dài nhảy lên/xuống |
+| Tay áo | giao đường giữa tay với đường bắp tay | đầu tay nhảy lên, cửa tay nhảy xuống, hai bên nhảy đối xứng |
+| Cổ áo | giữa sau cổ | chiều dài cổ nhảy về phía đầu cổ |
+| Quần trước/sau | giao đường ly chính (crease) với đường ngang đáy | ống, gối nhảy đều hai bên ly; cạp nhảy lên |
+| Váy | giữa trước/sau tại đường mông hoặc tại eo | mông, eo nhảy ra sườn |
+| Cạp, măng sét, nẹp, bo | một đầu | chỉ nhảy chiều dài |
+
+Trong file quy tắc, chỉ cần cho điểm gốc `dx: 0, dy: 0`. Engine tính mọi thứ trên hệ trục canh sợi của từng mảnh (`frame: grain`).
+
+## 3. Phân bổ bước nhảy: thân áo (nửa thân, gập vải ở CF/CB)
+
+Ký hiệu = bước nhảy của POM trong bảng (Δ). Thông số "1/2 vòng" nên một mảnh nửa thân nhận **Δ(1/2 vòng)/2**.
+
+Điểm gốc tại giữa trước, lai (Y lên trên, X ra sườn):
+
+| Điểm | dx | dy |
+|---|---|---|
+| CF lai | 0 | 0 |
+| Sườn lai | Δ(1/2 lai)/2 | 0 |
+| Sườn eo | Δ(1/2 eo)/2 | Δ(dài áo) − Δ(HPS→eo) |
+| Nách sườn (UA) | Δ(1/2 ngực)/2 | Δ(dài áo) − Δ(hạ nách) |
+| Đầu vai (SP) | Δ(rộng vai)/2 | Δ(dài áo) − Δ(xuôi vai) (thường xuôi vai không đổi, nên = Δ(dài áo)) |
+| Đầu vai cổ (SNP) | Δ(rộng cổ)/2 | Δ(dài áo) |
+| CF cổ | 0 | Δ(dài áo) − Δ(hạ cổ trước) |
+| Bấm nách trước / ngang ngực | Δ(ngang ngực)/2 | theo vị trí |
+
+Nếu điểm gốc tại CF ngực thì dy của các điểm dưới ngực âm: lai dy = −(Δ dài áo − Δ hạ nách); trên ngực dy = Δ hạ nách. Kết quả kích thước như nhau.
+
+**Hạ nách (armhole depth)** thường không có trong spec. Dùng `vars` với giá trị theo bộ size chuẩn của khách hoặc nhà máy. Có thể suy từ vòng nách: vòng nách thẳng tăng ΔAH thì hạ nách tăng xấp xỉ ΔAH × 0,8–0,9 khi vai/ngực không đổi nhiều. Sau khi nhảy, **luôn đo lại vòng nách** so với spec.
+
+Thân sau giống thân trước, với hạ cổ sau và ngang lưng thay cho hạ cổ trước và ngang ngực.
+
+Rập nguyên (không gập), có nẹp: điểm gốc ở đường giữa trước; nẹp/đinh dời cùng CF (dx = 0). Các điểm bên kia đối xứng (dx âm).
+
+### Thân có đường princess / chiết ly
+
+- Chia Δ ngực, eo, mông giữa các mảnh theo tỷ lệ bề rộng mảnh (ví dụ mảnh giữa 40%, mảnh sườn 60%), hoặc theo quy ước của khách.
+- Ly: thường giữ nguyên độ rộng ly, chỉ dời vị trí; đầu ly dời theo dài/ngực tương ứng.
+
+## 4. Tay áo tra (set-in), một mảnh
+
+Điểm gốc: giữa tay tại đường bắp tay.
+
+| Điểm | dx | dy |
+|---|---|---|
+| Đỉnh tay (cap top) | 0 | Δ(cao đầu tay) |
+| Nách tay phải / trái | ±Δ(1/2 bắp tay) | 0 |
+| Cửa tay phải / trái | ±Δ(1/2 cửa tay) | −(Δ dài tay − Δ cao đầu tay) |
+| Khuỷu | ±Δ(1/2 khuỷu) | theo vị trí |
+
+Với ví dụ trong `examples/basic-tee`, điểm gốc đặt ở lai giữa nên dy của nách = Δ dài tay − Δ cao đầu tay.
+
+**Kiểm tra bắt buộc:** đường đầu tay − vòng nách = cử động (ease) mong muốn **ở mọi size**. Cử động nên tăng nhẹ hoặc giữ đều theo size. Nếu cử động đổi dấu hoặc nhảy giật, chỉnh `cao đầu tay` (CH) hoặc bắp tay.
+
+Tay hai mang (vest): chia Δ bắp tay cho mang lớn (≈ 60–70%) và mang nhỏ; dài tay chia đều hai đường may.
+
+Raglan / kimono: tay nhận một phần Δ rộng vai và Δ vòng cổ; dài tay đo từ cổ.
+
+## 5. Cổ, nẹp, măng sét, cạp
+
+- **Cổ áo / chân cổ:** chiều dài nhảy theo Δ(vòng cổ)/2 cho nửa cổ (đầu cổ dx = Δ/2, gốc ở CB). Bản cổ thường không đổi. Điểm bấm đầu vai trên cổ dời theo Δ(rộng cổ sau)/2.
+- **Măng sét:** chiều dài theo Δ(cửa tay/măng sét), cao không đổi.
+- **Cạp quần/váy:** chiều dài theo Δ(vòng cạp) (cạp nguyên) hoặc Δ/2 (nửa cạp). Bấm sườn, bấm CF dời theo tỷ lệ trước/sau.
+- **Bo dệt kim:** nhảy theo Δ của đường tra × tỷ lệ bo (ví dụ 0,85).
+
+## 6. Quần
+
+Điểm gốc: đường ly chính × đường ngang đáy. Y lên tới cạp, X sang sườn (+) và sang đáy (−). Tỷ lệ chia Δ giữa hai bên ly là quy ước. Hai tham số thường dùng:
+
+| Điểm (quần trước) | dx | dy |
+|---|---|---|
+| Sườn cạp | +Δ(1/2 cạp)/2 × p | Δ(đáy trước) |
+| CF cạp | −Δ(1/2 cạp)/2 × (1−p) | Δ(đáy trước) |
+| Sườn mông | +Δ(1/2 mông)/2 × p | theo vị trí mông |
+| Đáy (crotch point) | −Δ(1/2 đùi)/2 × (1−q) | 0 |
+| Sườn ngang đáy | +Δ(1/2 đùi)/2 × q | 0 |
+| Gối hai bên | ±Δ(1/2 gối)/4 | −Δ(giàng)/2 (gối ở giữa giàng: tuỳ mẫu) |
+| Ống hai bên | ±Δ(1/2 ống)/4 | −Δ(giàng) |
+
+p, q ≈ 0,5–0,6 (phần ra sườn). Đặt trong `vars`, chỉnh cho khớp nest mẫu của khách nếu có. Quần sau tương tự, đáy sau thường nhận phần lớn hơn của Δ mông. Sau khi nhảy kiểm tra: giàng trước ≈ giàng sau, sườn trước = sau, vòng cạp, đáy trước/sau theo spec.
+
+Ống quần chia hai bên ly bằng Δ/4 mỗi bên, vì nửa ống (thông số 1/2 ống) = ống trước + ống sau, và mỗi ống có hai bên.
+
+## 7. Váy
+
+| Điểm | dx | dy |
+|---|---|---|
+| CF/CB eo | 0 | 0 (gốc) |
+| Sườn eo | Δ(1/2 eo)/2 | 0 |
+| Sườn mông | Δ(1/2 mông)/2 | −Δ(hạ mông) |
+| Sườn lai | Δ(1/2 lai)/2 | −Δ(dài váy) |
+| CF/CB lai | 0 | −Δ(dài váy) |
+| Ly | dời ra theo tỷ lệ, độ rộng giữ nguyên | đầu ly −Δ(hạ ly) |
+
+## 8. Viết quy tắc trong file
+
+Mỗi giá trị dx/dy là:
+- một số (bước nhảy cố định, đơn vị file quy tắc),
+- một biểu thức dùng **mã POM của spec** (mỗi mã là bước nhảy của POM đó ở bước đang tính) và các biến `vars`,
+- một danh sách, mỗi bước một giá trị (`[0.5, 0.5, 0.75]` cho S→M, M→L, L→XL),
+- hoặc `{"default": ..., "L-XL": ...}` để ghi đè một bước.
+
+Ví dụ thân trước, điểm gốc CF lai (từ `examples/basic-tee/grade_rules.json`):
+
+```json
+"FRONT": {"rules": {
+  "CF_HEM":   {"dx": 0,     "dy": 0},
+  "SIDE_HEM": {"dx": "F/2", "dy": 0},
+  "UA":       {"dx": "A/2", "dy": "B - AD"},
+  "SP":       {"dx": "C/2", "dy": "B"},
+  "SNP":      {"dx": "D/2", "dy": "B"},
+  "CF_NECK":  {"dx": 0,     "dy": "B - E"}}}
+```
+
+A = 1/2 ngực, B = dài áo, C = rộng vai, D = rộng cổ, E = hạ cổ trước, F = 1/2 lai, AD = hạ nách (`vars`). Mã POM có ký tự lạ (`"POM 101"`) dùng dạng đã chuẩn hoá: thay ký tự không phải chữ/số bằng `_`, thêm `P_` nếu bắt đầu bằng số (`P_101`), hoặc dùng mã gốc nếu là tên hợp lệ.
+
+## 9. Kiểm tra sau khi nhảy (bắt buộc)
+
+`grade` tự chạy kiểm tra. Đọc:
+1. **POM mọi size**: OK. Một POM lệch tăng dần theo size nghĩa là rule sai hệ số (quên chia 2, chia 4).
+2. **Grading increments**: bước nhảy rập = bước nhảy spec × co rút.
+3. **Đi đường may mọi size**: sườn, vai, giàng, đáy, cổ/tra cổ, đầu tay/vòng nách (cử động hợp lý và đều).
+4. **Nest**: các size không cắt nhau bất thường (đường viền giao nhau chỉ hợp lý ở chỗ có POM không nhảy); bước nhảy đều; không có điểm "đi lùi".
+5. **Điểm góc chưa có quy tắc**: `grade_report.json` → `unruled_turns`. Nên cho mọi điểm góc một rule, kể cả `0, 0`.
+6. **Đường cong**: nội suy tỷ lệ giữ dáng đường cong của size gốc. Với size rất xa size gốc (3XL từ M), xem lại vòng nách, cổ, đáy trên SVG; nếu cần, đặt thêm điểm có rule ở giữa đường cong (biến điểm cong thành điểm nhảy).
+
+## 10. Tham khảo bước nhảy thông dụng (chỉ để đối chiếu)
+
+Bảng thông số của khách luôn quyết định. Giá trị dưới đây chỉ giúp nhận ra spec bất thường (ví dụ ngực nhảy 4 cm mà vai nhảy 3 cm).
+
+| POM | Nữ (bước ngực 4–5 cm) | Nam (bước ngực 4–6 cm) |
+|---|---|---|
+| Vòng ngực / eo / mông | 4–5 cm | 4–6 cm |
+| Rộng vai | 1–1,5 cm | 1,2–2 cm |
+| Rộng cổ | 0,3–0,6 cm | 0,4–0,8 cm |
+| Vòng cổ | 1–1,5 cm | 1–1,5 cm (sơ mi: theo size cổ) |
+| Dài áo | 0,5–1,5 cm | 1–2 cm |
+| Vòng nách (đường cong, cả vòng) | 1–2 cm | 1,5–2,5 cm |
+| Bắp tay (cả vòng) | 1–1,5 cm | 1,2–2 cm |
+| Dài tay | 0–1 cm | 0,5–1,5 cm |
+| Đáy trước / sau | 0,3–0,6 / 0,5–0,8 cm | 0,5–0,8 / 0,6–1 cm |
+| Giàng (inseam) | 0–1 cm (thường cố định) | 0–1 cm |
+
+Các khoảng trên là quan sát thông dụng trong nghề, không phải tiêu chuẩn công bố. Khi spec khác hẳn, hỏi khách thay vì sửa spec.

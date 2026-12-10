@@ -1,0 +1,102 @@
+# DXF AAMA / ASTM cho rập may: những gì engine đọc và ghi
+
+DXF là định dạng trao đổi của AutoCAD. Ngành may dùng hai quy ước trên nền DXF để trao đổi rập giữa các hệ CAD:
+- **AAMA DXF** (American Apparel Manufacturers Association, AAMA-292).
+- **ASTM D6673** ("Standard Practice for Sewn Products Pattern Data Interchange: Data Format"). Phiên bản 10 dựa trên DXF R13. Tiêu chuẩn đã bị ASTM rút (withdrawn) năm 2019 nhưng vẫn là định dạng trao đổi phổ biến nhất.
+
+Hai quy ước giống nhau về ý tưởng: **mỗi mảnh rập là một BLOCK**, thông tin tách theo **layer đánh số**. Chúng khác nhau ở vài số layer và cách ghi mã điểm. Engine đọc được cả hai, kể cả file "DXF thường" (không block, layer đặt tên).
+
+## Layer theo ASTM D6673
+
+| Layer | Nội dung | Engine dùng |
+|---|---|---|
+| 1 | Đường cắt (piece boundary) + chữ thông tin mảnh và mã kiểu | đường viền mảnh, chữ |
+| 2 | Điểm góc (turn points) của layer 1, 8, 11, 14 | đánh dấu điểm TURN |
+| 3 | Điểm cong (curve points) | — |
+| 4 | Bấm (V-notch, slit-notch) | bấm |
+| 5 | Đường tham chiếu nhảy size (grade reference) | — |
+| 6 | Đường đối xứng / gập vải (mirror line) | đường gập |
+| 7 | Canh sợi (grain line) | hệ trục đo |
+| 8 | Đường trong (internal lines), không cắt | dời theo khi nhảy size |
+| 9 / 10 | Đường tham chiếu sọc / caro | — |
+| 11 | Khoét trong (internal cutouts) | dời theo khi nhảy size |
+| 12 | (bỏ trống) | — |
+| 13 | Lỗ khoan / dấu đục (drill holes) | kiểm tra nằm trong mảnh |
+| 14 | Đường may (sew line) | **đo thành phẩm** |
+| 15 | Chữ chú thích (annotation) | chú thích |
+| 80 / 81 / 82 / 83 | Bấm chữ T / castle / check / U | bấm (ghi loại) |
+| 84–87 | Đường kiểm tra chất lượng cho layer 1, 8, 11, 14 | bỏ qua |
+
+Layer 0 không dùng. Theo ASTM, layer phải **đặt bằng số**, không bằng tên. Nhiều CAD vẫn xuất tên (CUT, SEAM…): engine nhận diện tên thông dụng; tên lạ thì dùng `--layer-map`.
+
+Nguồn bảng layer: tài liệu định dạng DXF ASTM của dự án Patro (tóm tắt ASTM D6673-10). Xem `CREDITS.md`.
+
+## Chữ trong block (piece system text)
+
+Mỗi block có các dòng `Khoá: giá trị` (TEXT hoặc MTEXT, thường trên layer 1):
+
+| Khoá | Ý nghĩa | Bắt buộc |
+|---|---|---|
+| `Piece Name:` | tên mảnh | có (ASTM: chỉ trường này bắt buộc) |
+| `Size:` | size của block (bắt buộc trong bộ nhảy size đủ size) | trong bộ nhảy |
+| `Quantity:` | số lượng cắt (ví dụ `2` hoặc `1,1` cho một cặp trái–phải) | nên có |
+| `Material:` / `Category:` | mã vải / nhóm (vỏ, lót, keo) | nên có |
+| `Annotation:` | ghi chú sản xuất | — |
+| `Rotation:` / `Fold` / `Flip` / `Tilt` | hướng giác sơ đồ | — |
+
+Chữ mức mã hàng (style system text, thường ở ENTITIES): `Style Name:`, `Sample Size:` (size gốc), `Grade Rule Table:`, `Units: METRIC|ENGLISH`, `Creation Date:`, `Author:`.
+
+Engine đọc các khoá trên, không phân biệt hoa/thường. Chiều dài tên mảnh tối đa khác nhau tuỳ CAD (có nơi 8 ký tự, có nơi 20): giữ tên ngắn, không dấu, không khoảng trắng thừa.
+
+## Điểm nhảy size và file RUL
+
+- Trong DXF, điểm nhảy được đánh dấu bằng **TEXT bắt đầu bằng `#`, đặt đúng toạ độ điểm**, ví dụ `# 12`. Theo ASTM, điểm không dời vẫn cần một quy tắc tăng trưởng bằng 0.
+- **File .RUL** là bảng quy tắc dạng ASCII:
+
+```
+ASTM/D6673/10
+UNITS: METRIC
+GRADE RULE TABLE: BASIC-TEE
+NUMBER OF SIZES: 4
+SIZE LIST: S M L XL
+SAMPLE SIZE: M
+RULE: DELTA 1
+0.00,0.00 0.00,0.00 0.00,0.00 0.00,0.00
+RULE: DELTA 2
+-10.00,0.00 0.00,0.00 10.00,0.00 25.00,0.00
+END
+```
+
+- Mỗi quy tắc liệt kê (dx, dy) cho từng size theo `SIZE LIST`, **so với size gốc** (size gốc = 0,0). METRIC: mm, 2 chữ số thập phân. ENGLISH: inch, 4 chữ số thập phân.
+- Một số hệ CAD xuất quy tắc **theo từng bước** (size → size kế tiếp). Engine cảnh báo khi chênh lệch của size gốc khác 0,0. Nếu nghi ngờ, so với một size đã biết bằng `expand` rồi `check`.
+
+Hai kiểu giao rập đã nhảy:
+1. **Graded nest / all sizes:** mọi size, mỗi size một block có `Size:`. Đọc trực tiếp, không cần RUL. Dễ kiểm tra nhất.
+2. **Base + RUL:** size gốc có điểm `# n` + file RUL. Dùng `datpm.py expand` hoặc `check --rul`.
+
+## Đơn vị
+
+Thứ tự engine xác định đơn vị:
+1. `--units` do người dùng chỉ định.
+2. Chữ `Units: METRIC` (mm) / `ENGLISH` (inch) trong file.
+3. Biến header `$INSUNITS`: 1 = inch, 4 = mm, 5 = cm.
+4. Đoán theo kích thước mảnh. Kết quả kèm chữ "CHECK": phải xác nhận với người dùng.
+
+AutoCAD và nhiều phần mềm không ghi đơn vị; DXF chỉ có con số. Nhầm inch/cm cho sai số 2,54 lần, nhầm mm/cm cho sai số 10 lần: luôn đối chiếu với một kích thước biết trước (chiều dài thân áo, ô 10 cm).
+
+## Thực thể DXF được đọc
+
+POLYLINE/VERTEX (kể cả cung bulge), LWPOLYLINE (kể cả bulge), LINE (tự nối các đoạn liền nhau thành đường viền), ARC, CIRCLE (lỗ khoan), POINT, TEXT, MTEXT (bỏ mã định dạng), SPLINE (theo điểm điều khiển, hoặc đường cong qua các điểm fit), INSERT (block; tỷ lệ khác 1 được áp dụng và cảnh báo), ATTRIB. Không đọc DXF nhị phân. Không đọc ELLIPSE, HATCH, 3D.
+
+File không có block: mỗi đường viền khép kín trên layer đường cắt là một mảnh; các thực thể khác gán cho mảnh chứa chúng.
+
+## Ghi chú khi xuất DXF từ các hệ CAD
+
+Tên lệnh thay đổi theo phiên bản; đây là gợi ý để hỏi đúng người, đúng tuỳ chọn:
+- **Gerber AccuMark:** xuất AAMA hoặc ASTM; chọn xuất mọi size hoặc size gốc + bảng quy tắc. Đơn vị theo vùng làm việc (storage area).
+- **Lectra Modaris:** xuất DXF AAMA/ASTM. Chú ý tên layer và chữ chú thích có thể khác chuẩn; dùng `--layer-map` nếu cần.
+- **Optitex, Tukatech, Browzwear, CLO3D:** đều có xuất DXF-AAMA/ASTM. CLO3D xuất đường may và đường cắt; kiểm tra có layer 14 không.
+- **Valentina / Seamly2D:** có xuất DXF AAMA/ASTM (mảnh, đường may, bấm, chữ cắt).
+- **AutoCAD / Illustrator:** DXF thường, không chuẩn AAMA: cần layer map, chữ tên mảnh và size, đơn vị chỉ định bằng `--units`.
+
+Engine ghi DXF R12 ASCII theo cấu trúc AAMA (block, layer số, chữ `Piece Name/Size/Quantity/Material`, bấm trên layer 4 kèm khe 4 mm, canh sợi layer 7, đường may layer 14, điểm góc layer 2, điểm cong layer 3). File đã được đọc lại bằng thư viện ezdxf, không có lỗi kiểm tra. **Lần đầu giao cho một hệ CAD mới, mở thử để xác nhận** đơn vị, tên mảnh, số lượng, bấm.

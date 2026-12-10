@@ -1,0 +1,13 @@
+BASIC TEE - measurement spec (cm)
+
+POM,Description,Tol +/-,S,M,L,XL
+A,1/2 Chest at underarm,1.0,50,52,54,57
+B,Body length from HPS,1.0,68,70,72,74
+C,Across shoulder,0.5,44,46,48,50.5
+D,Neck width seam to seam,0.5,17.4,18,18.6,19.2
+E,Front neck drop from HPS,0.3,8.7,9,9.3,9.6
+F,1/2 Bottom opening,1.0,48,50,52,55
+G,Armhole along the curve (front + back),0.5,40.5,41.5,42.4,44
+H,Sleeve length from top of cap,0.5,19.5,20,20.5,21
+I,1/2 Bicep,0.5,17.5,18,18.5,19.25
+J,1/2 Sleeve opening,0.5,15.5,16,16.5,17.25
