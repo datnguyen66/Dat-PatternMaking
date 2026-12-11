@@ -32,18 +32,19 @@ python skills/dat-pattern-making/scripts/datpm.py check pattern.dxf --spec spec.
 
 | Task | Command | Output |
 |---|---|---|
+| **First step when the skill is called**: runs inspect → spec → points → check, **changes nothing**, proposes corrections and asks the user whether to apply them | `review` | `BAO_CAO_KIEM_TRA.md` + `.xlsx` (Vietnamese report), `points/`, `check/` |
 | Inspect a pattern file: pieces, sizes, unit, layers, grain lines, notches, sew lines | `inspect` | summary table, `pieces.json`, 1:1 SVG with the sizes stacked |
 | Read and **sanity-check** the spec sheet (increments that change sign, irregular jumps, missing sizes, inch fractions) | `spec` | `spec.json`, `spec_check.md` |
 | Number the points of a piece to name the landmarks (HPS, underarm, crotch…) | `points` | point list + numbered SVG |
 | **Check the pattern against the spec** in every size: POM, increments, seam walking, piece integrity, graded nest | `check` | `report.md`, `report.xlsx` (colour coded), CSV, SVG |
 | **Clean a faulty pattern**: duplicate points, spikes, small self-crossing loops, stray or doubled notches; the POM map is renumbered | `repair` | `repaired.dxf`, `repair_log.csv` |
-| **Correct the pattern to the spec automatically**: move the points of the faulty sizes until every POM meets the spec and every seam walks; finds which piece is off | `fix` | `fixed.dxf` + table of moved points + report |
+| **Correct the pattern to the spec automatically** (only when the user agrees): move the points of the faulty sizes until every POM meets the spec and every seam walks; finds which piece is off. Without `--confirm` it only proposes; **the base size is locked**, changed only with `--fix-base` | `fix` | `fixed.dxf` + table of moved points + report |
 | **Correct the pattern by hand**: move points per size, curves and sew lines follow, then re-check | `adjust` | `adjusted.dxf` + report |
-| **Grade** the base size: clean → add the increments → **fit every size to the spec** → re-check | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, report |
+| **Grade** the base size with the spec increments, then re-check; options `--repair` (clean), `--fit` (fit the graded sizes to the spec), `--fix-base` (also correct the base size) | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, report |
 | Build every size from a base size + the customer's RUL file | `expand`, `check --rul` | graded nest + report |
 | Extract grade rules from an already graded pattern and check their regularity | `rules` | `grade_rules.csv`, `extracted.rul` |
 | Write DXF/SVG again | `export` | AAMA DXF, SVG |
-| Test the engine | `selftest` | 21 tests |
+| Test the engine | `selftest` | 22 tests |
 
 ### Reads
 - **AAMA / ASTM D6673 DXF** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D), and plain DXF (AutoCAD, Illustrator) with named layers.
@@ -64,7 +65,7 @@ python skills/dat-pattern-making/scripts/datpm.py check pattern.dxf --spec spec.
 - Rules use the **POM codes of the spec**, e.g. `"UA": {"dx": "CHEST/2", "dy": "LENGTH - AD"}`. Uneven increments (size breaks) are handled automatically.
 - Axes follow the grain line; the zero point is your choice. Curve points are interpolated along the outline; sew lines, notches, grain lines and drill holes follow.
 - Exports **AAMA DXF** with every size, and **base size + ASTM RUL** (every vertex has a rule, so the CAD system rebuilds each size exactly).
-- **A faulty base still gives a correct pattern**: the base is cleaned, then each size is fitted (only ruled points move, along the axes they grade) until every POM equals the spec and every seam walks. The table of moved points shows where the base was wrong and by how much.
+- **A faulty base still gives a correct pattern, but only when you allow it**: by default `grade` only adds the increments and reports. With `--repair --fit` the base is cleaned and each size is fitted (only ruled points move, along the axes they grade) until every POM equals the spec and every seam walks. The base size is changed only with `--fix-base`.
 - The graded pattern is checked again automatically; a turn point without a rule is a FAIL.
 
 ## Installation
@@ -94,6 +95,7 @@ python skills/dat-pattern-making/scripts/datpm.py selftest
 
 ```bash
 cd skills/dat-pattern-making
+python scripts/datpm.py review examples/basic-tee/tee_graded.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/review
 python scripts/datpm.py inspect examples/basic-tee/tee_graded.dxf --out out/inspect
 python scripts/datpm.py spec examples/basic-tee/spec.csv --out out/spec
 python scripts/datpm.py points examples/basic-tee/tee_graded.dxf --piece FRONT --size M --out out/points
@@ -106,7 +108,7 @@ With an agent, just ask, for example:
 - "Grade this shirt from size M to XS–XXL following the spec, export a DXF for Gerber."
 - "Size L 1/2 chest is 0.6 cm too big, fix it and walk the seams again."
 
-The agent runs `inspect` and `spec`, asks for what is missing (units, how to measure, seam allowances, shrinkage), writes the POM map, runs the check, and reports the result with the corrections it proposes.
+The agent always starts with `review` (inspect + spec + points + check), writes the report `BAO_CAO_KIEM_TRA.md/.xlsx`, asks for what is missing (units, how to measure, seam allowances, shrinkage), then **asks you whether to correct the measurements that are off**. It never corrects the pattern on its own, and never changes the base size unless you say so.
 
 The skill's working documents (`SKILL.md`, `references/`) are written in Vietnamese with the English trade terms in brackets. Agents read them in any language and answer in the user's language. `references/glossary.md` is a Vietnamese–English glossary of pattern-making terms.
 
@@ -134,7 +136,7 @@ skills/dat-pattern-making/
                              production checklist, troubleshooting, glossary
   templates/                 POM maps for tops/pants, grade rules for tops/pants, layer map, moves file, spec template, piece-name glossary
   examples/basic-tee/        complete worked example
-  tests/                     test_datpm.py (21 tests), make_example.py
+  tests/                     test_datpm.py (22 tests), make_example.py
 ```
 
 ## Reliability and limits

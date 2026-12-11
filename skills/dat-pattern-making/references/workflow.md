@@ -16,6 +16,14 @@ Quy trình chuẩn từ lúc nhận hồ sơ của khách đến lúc giao rập
 | Cử động (ease) tay, cạp, cổ | đi đường may | hỏi; tham khảo `seam-walking.md` |
 | Hệ CAD của nhà máy | xuất đúng kiểu DXF (nest hay base+RUL) | hỏi |
 
+## Bước nhanh: `review` (luôn chạy đầu tiên)
+
+```bash
+python scripts/datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json] --out out/review
+```
+
+Gộp các bước 1, 2, 3, 5 dưới đây trong một lệnh, **không sửa gì**, xuất `BAO_CAO_KIEM_TRA.md/.xlsx` có đề xuất sửa chưa áp dụng và câu hỏi cho người dùng. Gửi báo cáo, tóm tắt, rồi **dừng lại chờ người dùng chọn**. Chỉ khi họ đồng ý mới chạy `fix --confirm` (và `--fix-base` nếu họ cho sửa size gốc). Các mục dưới đây giải thích chi tiết từng bước.
+
 ## 1. Xem file rập
 
 ```bash
@@ -118,9 +126,7 @@ Theo `grading.md`. Viết `grade.json`, rồi:
 python scripts/datpm.py grade rap_M.dxf --rules grade.json --spec thongso.xlsx --map pom_map.json --out out/grade
 ```
 
-Lệnh chạy 4 bước: làm sạch size gốc (điểm trùng, gai, vòng tự cắt, bấm lệch; map được đánh số lại) → cộng bước nhảy → **hiệu chỉnh từng size về đúng thông số và đường may** (chỉ dời điểm có quy tắc, theo trục nó nhảy) → đo lại toàn bộ (POM, bước nhảy, đường may, nest). Nhờ vậy size gốc lệch thông số không còn kéo theo mọi size.
-
-Đọc mục "Automatic correction": nếu size gốc phải dời nhiều điểm, báo người dùng rằng **rập gốc của khách sai thông số**, kèm bảng điểm đã dời ở size gốc. Đây cũng là thông tin cần gửi lại khách. Muốn xem kết quả chỉ cộng bước nhảy thì thêm `--no-fit`.
+Mặc định `grade` chỉ cộng bước nhảy và đo lại. Nếu báo cáo còn lệch: trình bày, hỏi người dùng có muốn chạy lại với `--fit` (hiệu chỉnh các size đã nhảy, size gốc khoá), `--repair` (làm sạch), `--fix-base` (sửa cả size gốc) không. Nếu size gốc lệch, báo người dùng rằng **rập gốc của khách sai thông số**, kèm bảng điểm đề xuất dời ở size gốc; đây cũng là thông tin cần gửi lại khách.
 
 ## 8. Giao cho sản xuất
 

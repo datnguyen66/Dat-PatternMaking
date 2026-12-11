@@ -32,18 +32,19 @@ python skills/dat-pattern-making/scripts/datpm.py check rap.dxf --spec thongso.x
 
 | Việc | Lệnh | Đầu ra |
 |---|---|---|
+| **Bước đầu tiên khi gọi skill**: chạy liền inspect → spec → points → check, **không sửa gì**, đề xuất sửa và hỏi người dùng có muốn sửa không | `review` | `BAO_CAO_KIEM_TRA.md` + `.xlsx` (tiếng Việt), thư mục `points/`, `check/` |
 | Xem file rập: mảnh, size, đơn vị, layer, canh sợi, bấm, đường may | `inspect` | bảng tóm tắt, `pieces.json`, SVG chồng size 1:1 |
 | Đọc và **soát lỗi** bảng thông số (bước nhảy đổi dấu, nhảy giật, thiếu size, phân số inch) | `spec` | `spec.json`, `spec_check.md` |
 | Đánh số điểm rập để đặt tên điểm mốc (HPS, nách, đáy…) | `points` | danh sách điểm + SVG đánh số |
 | **Kiểm tra rập theo thông số** ở mọi size: POM, bước nhảy, đi đường may, toàn vẹn mảnh, bộ nhảy | `check` | `report.md`, `report.xlsx` (tô màu), CSV, SVG |
 | **Làm sạch rập lỗi**: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch/trùng; map tự đánh số lại | `repair` | `repaired.dxf`, `repair_log.csv` |
-| **Tự sửa rập về đúng thông số**: dời điểm của size lỗi cho tới khi mọi POM đúng và mọi đường may khớp; tự tìm mảnh bị lệch | `fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo |
+| **Tự sửa rập về đúng thông số** (chỉ khi người dùng đồng ý): dời điểm của size lỗi cho tới khi mọi POM đúng và mọi đường may khớp; tự tìm mảnh bị lệch. Không có `--confirm` thì chỉ đề xuất; **size gốc khoá**, chỉ sửa khi có `--fix-base` | `fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo |
 | **Sửa rập bằng tay**: dời điểm theo size, đường cong và đường may đi theo, tự kiểm tra lại | `adjust` | `adjusted.dxf` + báo cáo |
-| **Nhảy size** từ size gốc: làm sạch → cộng bước nhảy → **hiệu chỉnh từng size về đúng thông số** → đo lại | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
+| **Nhảy size** từ size gốc theo bước nhảy của thông số rồi đo lại; tuỳ chọn `--repair` (làm sạch), `--fit` (hiệu chỉnh các size về đúng thông số), `--fix-base` (sửa cả size gốc) | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
 | Dựng đủ size từ size gốc + file RUL của khách | `expand`, `check --rul` | bộ nhảy + báo cáo |
 | Rút quy tắc nhảy từ bộ rập đã nhảy, kiểm tra độ đều | `rules` | `grade_rules.csv`, `extracted.rul` |
 | Ghi lại DXF/SVG | `export` | DXF AAMA, SVG |
-| Tự kiểm tra engine | `selftest` | 21 bài test |
+| Tự kiểm tra engine | `selftest` | 22 bài test |
 
 ### Đọc được
 - **DXF AAMA / ASTM D6673** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D) và DXF thường (AutoCAD, Illustrator) với layer đặt tên.
@@ -64,7 +65,7 @@ python skills/dat-pattern-making/scripts/datpm.py check rap.dxf --spec thongso.x
 - Quy tắc viết bằng **mã POM của bảng thông số**, ví dụ `"UA": {"dx": "CHEST/2", "dy": "LENGTH - AD"}`. Bước nhảy không đều (size break) được tính tự động.
 - Hệ trục theo canh sợi, điểm gốc tuỳ chọn. Điểm cong nội suy theo tỷ lệ chiều dài; đường may, bấm, canh sợi, lỗ khoan đi theo.
 - Xuất **DXF AAMA** đủ size và **size gốc + RUL ASTM** (mọi đỉnh có quy tắc, CAD đọc vào tái tạo chính xác từng size).
-- **Rập gốc sai vẫn ra rập đúng**: size gốc được làm sạch, rồi mỗi size được hiệu chỉnh (chỉ dời điểm có quy tắc, theo trục nó nhảy) cho tới khi mọi POM bằng thông số và mọi đường may khớp. Bảng "điểm đã dời" cho biết rập gốc sai ở đâu, bao nhiêu.
+- **Rập gốc sai vẫn ra rập đúng, nhưng chỉ khi bạn cho phép**: `grade` mặc định chỉ cộng bước nhảy và báo cáo. Thêm `--repair --fit` thì size gốc được làm sạch và mỗi size được hiệu chỉnh (chỉ dời điểm có quy tắc, theo trục nó nhảy) cho tới khi mọi POM bằng thông số và mọi đường may khớp. Size gốc chỉ bị sửa khi có `--fix-base`.
 - Tự kiểm tra lại bộ đã nhảy; điểm góc không có quy tắc bị báo FAIL.
 
 ## Cài đặt
@@ -94,6 +95,7 @@ python skills/dat-pattern-making/scripts/datpm.py selftest
 
 ```bash
 cd skills/dat-pattern-making
+python scripts/datpm.py review examples/basic-tee/tee_graded.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/review
 python scripts/datpm.py inspect examples/basic-tee/tee_graded.dxf --out out/inspect
 python scripts/datpm.py spec examples/basic-tee/spec.csv --out out/spec
 python scripts/datpm.py points examples/basic-tee/tee_graded.dxf --piece FRONT --size M --out out/points
@@ -106,7 +108,7 @@ Khi dùng với agent, chỉ cần nói, ví dụ:
 - "Nhảy size áo này từ size M ra XS–XXL theo bảng thông số, xuất DXF cho Gerber."
 - "Size L 1/2 ngực đang dư 0,6 cm, sửa giúp và đi lại đường may."
 
-Agent sẽ chạy `inspect` và `spec`, hỏi những gì còn thiếu (đơn vị, cách đo, đường may, co rút), viết map đo, kiểm tra, rồi báo kết quả kèm đề xuất sửa.
+Agent luôn bắt đầu bằng `review` (inspect + spec + points + check), xuất báo cáo `BAO_CAO_KIEM_TRA.md/.xlsx`, hỏi những gì còn thiếu (đơn vị, cách đo, đường may, co rút), rồi **hỏi bạn có muốn sửa các thông số đang lệch không**. Agent không tự sửa rập, và không sửa size gốc nếu bạn không nói rõ.
 
 ## Cấu trúc
 
@@ -132,7 +134,7 @@ skills/dat-pattern-making/
                              checklist sản xuất, sự cố, thuật ngữ
   templates/                 map đo áo/quần, quy tắc nhảy áo/quần, layer map, file sửa, spec mẫu, từ điển tên chi tiết
   examples/basic-tee/        ví dụ hoàn chỉnh
-  tests/                     test_datpm.py (21 test), make_example.py
+  tests/                     test_datpm.py (22 test), make_example.py
 ```
 
 ## Độ tin cậy và giới hạn

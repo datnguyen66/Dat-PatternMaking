@@ -301,10 +301,17 @@ def test_grade_bad_base_is_fitted_to_spec():
     out = os.path.join(TMP, "gbad")
     args = ["grade", path, "--rules", os.path.join(EX, "grade_rules.json"), "--spec", os.path.join(EX, "spec.csv"),
             "--map", mp, "--out"]
-    # increments only: the faults of the base go to every size
-    assert datpm.main(args + [out + "0", "--no-fit"]) == 1
-    # clean + grade + fit: every POM and every seam of every size meets the spec
-    assert datpm.main(args + [out]) == 0
+    # default = increments only, nothing corrected: the faults of the base go to every size
+    assert datpm.main(args + [out + "0"]) == 1
+    g0 = dxfio.read_pattern(os.path.join(out + "0", "graded_nest.dxf"))
+    b0 = dxfio.read_pattern(path)
+    assert max(geom.dist(x, y) for x, y in zip(g0.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
+    # --fit without --fix-base: graded sizes fitted, the base size is NOT changed (still NOT READY)
+    assert datpm.main(args + [out + "1", "--fit"]) == 1
+    g1 = dxfio.read_pattern(os.path.join(out + "1", "graded_nest.dxf"))
+    assert max(geom.dist(x, y) for x, y in zip(g1.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
+    # the user asked for everything: clean + grade + fit, base included
+    assert datpm.main(args + [out, "--repair", "--fit", "--fix-base"]) == 0
     g = dxfio.read_pattern(os.path.join(out, "graded_nest.dxf"))
     pm = measure.load_map(os.path.join(EX, "pom_map.json"))
     res = measure.run(g, pm, specmod.load(os.path.join(EX, "spec.csv")))
@@ -408,6 +415,35 @@ def test_vietnamese_piece_names():
     assert dxfio.read_pattern(out).piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
     a.keep_names = True
     assert datpm.load_pattern(path, a).piece_names() == ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]
+
+
+def test_review_and_fix_need_consent():
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
+    grade.move_vertices(ps.get("FRONT", "M"), "grain", {2: (5.0, 0)})
+    path = os.path.join(TMP, "rv.dxf")
+    dxfio.write_pattern(ps, path)
+    before = open(path, "rb").read()
+    common = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json")]
+    out = os.path.join(TMP, "rv")
+    assert datpm.main(["review", path] + common + ["--out", out]) == 1
+    md = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+    assert "CHƯA ĐẠT" in md and "Bạn có muốn sửa không" in md and "SIZE GỐC" in md and "--fix-base" in md
+    assert os.path.exists(os.path.join(out, "BAO_CAO_KIEM_TRA.xlsx")) and os.path.exists(os.path.join(out, "points"))
+    assert not any(f.endswith(".dxf") for f in os.listdir(out))          # review writes no pattern
+    # fix without --confirm: proposal only
+    fx = os.path.join(TMP, "fx")
+    datpm.main(["fix", path] + common + ["--out", fx])
+    assert not os.path.exists(os.path.join(fx, "fixed.dxf"))
+    # fix --confirm: L corrected, base M untouched
+    assert datpm.main(["fix", path] + common + ["--out", fx, "--confirm"]) == 1     # base M still off
+    f = dxfio.read_pattern(os.path.join(fx, "fixed.dxf"))
+    assert max(geom.dist(x, y) for x, y in zip(f.get("FRONT", "M").boundary, ps.get("FRONT", "M").boundary)) < 0.01
+    res = measure.run(f, load("pom_map.json"), specmod.load(os.path.join(EX, "spec.csv")))
+    assert [r for r in res["rows"] if r["code"] == "A" and r["size"] == "L"][0]["status"] == "OK"
+    # with --fix-base the base is corrected too
+    assert datpm.main(["fix", path] + common + ["--out", fx + "b", "--confirm", "--fix-base"]) == 0
+    assert open(path, "rb").read() == before                                     # source file never changed
 
 
 if __name__ == "__main__":

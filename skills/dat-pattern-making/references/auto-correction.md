@@ -1,6 +1,14 @@
 # Làm sạch rập và hiệu chỉnh tự động về thông số
 
-Tài liệu cho `datpm.py repair`, `datpm.py fix`, và các bước làm sạch, hiệu chỉnh mà `datpm.py grade` chạy mặc định.
+Tài liệu cho `datpm.py review`, `datpm.py repair`, `datpm.py fix`, và các tuỳ chọn `--repair`, `--fit`, `--fix-base` của `datpm.py grade`.
+
+## 0. Nguyên tắc: kiểm tra trước, sửa khi được đồng ý
+
+1. `review` chỉ kiểm tra. Nó xuất `BAO_CAO_KIEM_TRA.md/.xlsx` với đề xuất sửa (máy tính thử, **không áp dụng**) và câu hỏi cho người dùng.
+2. Người dùng chọn. Khi đó mới chạy `fix ... --confirm`. Không có `--confirm` thì `fix` chỉ in đề xuất, không ghi file.
+3. **Size gốc bị khoá mặc định** trong `fix` và `grade --fit`: chỉ đề xuất, không sửa. Chỉ sửa khi người dùng cho phép rõ ràng (`--fix-base`).
+4. `grade` mặc định chỉ cộng bước nhảy. `--repair` và `--fit` là tuỳ chọn, dùng khi người dùng đồng ý.
+5. File gốc không bao giờ bị ghi đè; kết quả ghi vào thư mục `--out`.
 
 ## Vì sao cần
 
@@ -17,7 +25,7 @@ Nhảy size là **cộng bước nhảy vào size gốc**. Nếu size gốc đú
 
 Engine xử lý theo hai tầng: **làm sạch** (sửa lỗi hình học mà không đổi hình dáng) và **hiệu chỉnh** (dời điểm nhảy cho đến khi đo đúng thông số).
 
-## 1. Làm sạch (`repair`, tự chạy trong `grade` và `fix`)
+## 1. Làm sạch (`repair`, hoặc `--repair` trong `grade` và `fix`)
 
 Những gì được sửa tự động (dòng `FIXED` trong báo cáo):
 
@@ -37,7 +45,7 @@ Với bộ rập đã nhảy sẵn, một điểm chỉ bị bỏ khi nó hỏng
 
 Bỏ điểm làm **số thứ tự điểm thay đổi**. Engine tự đánh số lại các điểm `{"vertex": n}` trong map (in ra dòng `map: FRONT.SNP: vertex 15 is now 13`). Lệnh `repair --map` ghi map mới ra `pom_map_repaired.json`. Từ đó, viết map theo số điểm của file **đã làm sạch** (chạy `points` trên `repaired.dxf`).
 
-## 2. Hiệu chỉnh về thông số (`fix`, và bước 3 của `grade`)
+## 2. Hiệu chỉnh về thông số (`fix --confirm`, và `grade --fit`)
 
 Với **từng size** có POM hoặc đường may vượt dung sai (size nằm trong mọi dung sai được giữ nguyên tuyệt đối):
 
@@ -87,8 +95,11 @@ Khi một POM đo trên nhiều mảnh (1/2 ngực = thân trước + thân sau)
 |---|---|---|
 | `--fit-goal 0.25` | dừng khi mọi POM/đường may lệch ≤ tỉ lệ này của dung sai | 0,25 |
 | `--max-move 4` | một điểm dời tối đa bao nhiêu cm; vượt thì báo ghi chú (map sai hoặc rập quá xa thông số) | 4 cm |
-| `--no-fit` | `grade` chỉ cộng bước nhảy, không hiệu chỉnh (để so sánh) | |
-| `--no-repair` | không làm sạch | |
+| `--confirm` | `fix` áp dụng và ghi `fixed.dxf`; không có thì chỉ đề xuất | tắt |
+| `--fit` | `grade` hiệu chỉnh các size đã nhảy | tắt |
+| `--repair` | làm sạch rập trước | tắt |
+| `--fix-base` | cho phép sửa cả size gốc | tắt (size gốc khoá) |
+| `--base M` | size gốc (nếu file không ghi Sample Size) | |
 | `--sizes-only L,XL` | `fix` chỉ sửa các size này | mọi size |
 
 ## 3. Đọc kết quả

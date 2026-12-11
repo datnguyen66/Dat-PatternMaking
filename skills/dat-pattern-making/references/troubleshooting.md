@@ -25,7 +25,7 @@
 | Tên chi tiết thành `Ç°Æ¬`, `ºóÆ¬`, `Ðä×Ó` | tên tiếng Trung (前片, 后片, 袖子) mã GBK bị đọc như bảng mã châu Âu | engine tự giải mã lại và đổi sang tiếng Việt không dấu: `THANTRUOC`, `THANSAU`, `TAY`; nếu vẫn sai: `--encoding gbk` |
 | `no Vietnamese for 奇 怪` | chữ chưa có trong từ điển tên chi tiết | thêm vào file JSON (mẫu `templates/piece-names.example.json`) rồi chạy với `--name-map file.json`; hoặc `--keep-names` |
 | Đường các size cắt chéo nhau trong bộ nhảy, góc bị gãy | rập gốc có điểm trùng, gai, vòng tự cắt; hoặc điểm góc không có quy tắc | `repair` (hoặc `grade` tự làm sạch); cho mọi điểm góc một quy tắc |
-| Nhảy size xong mọi size lệch cùng một giá trị | size gốc lệch thông số | `grade` (mặc định có hiệu chỉnh) hoặc `fix`; báo khách rập gốc sai |
+| Nhảy size xong mọi size lệch cùng một giá trị | size gốc lệch thông số | `review` để xem đề xuất; khi người dùng đồng ý: `grade --fit --fix-base` hoặc `fix --confirm --fix-base`; báo khách rập gốc sai |
 | `map: FRONT.SNP: vertex 15 is now 13` | điểm bị bỏ khi làm sạch | bình thường, map tự đánh số lại; viết map mới theo `repaired.dxf` |
 | `cannot be reached` khi hiệu chỉnh | không điểm nào được phép dời làm đổi POM đó, hoặc map đo sai | xem khối `fit`, kiểm tra định nghĩa POM |
 | Một điểm dời tới `--max-move` | map đo sai (nửa/cả vòng, sai điểm) hoặc sai đơn vị | sửa map/đơn vị trước, đừng nới `--max-move` |

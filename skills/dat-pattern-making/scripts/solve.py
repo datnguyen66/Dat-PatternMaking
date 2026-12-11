@@ -349,9 +349,12 @@ def fit_size(ps, pmap, spec, size, movable, opts=None, priors=None):
     return _moved(ps, size, vs, x, frames), info
 
 
-def fit(ps, pmap, spec, sizes=None, movable=None, opts=None):
-    """Solve every size. Returns (new PatternSet, [info per size])."""
+def fit(ps, pmap, spec, sizes=None, movable=None, opts=None, protect=None):
+    """Solve every size. Sizes in `protect` (the base size, unless the user asked to change it) are
+    never changed: their proposed moves are computed and reported only.
+    Returns (new PatternSet, [info per size])."""
     sizes = sizes or ps.sizes
+    protect = set(protect or [])
     R = measure.Resolver(ps, pmap)
     movable = movable or movable_from_map(pmap, R)
     infos = []
@@ -365,7 +368,13 @@ def fit(ps, pmap, spec, sizes=None, movable=None, opts=None):
             trusted.append(s)
     priors = grading_priors(ps, pmap, sizes, trusted)
     for s in sizes:
-        cur, info = fit_size(cur, pmap, spec, s, movable, opts, priors)
+        new, info = fit_size(cur, pmap, spec, s, movable, opts, priors)
+        if s in protect:
+            info["protected"] = True
+            if info["moves"]:
+                info["status"] = "PROTECTED"
+        else:
+            cur = new
         infos.append(info)
     return cur, infos
 
@@ -375,7 +384,8 @@ def fit_rows(infos, unit):
     rows = []
     for inf in infos:
         for m in inf["moves"]:
-            rows.append([inf["size"], m["piece"], m["point"], m["vertex"], m["axis"], "%+.2f" % from_mm(m["mm"], unit)])
+            rows.append([inf["size"] + (" (base, not applied)" if inf.get("protected") else ""), m["piece"], m["point"],
+                         m["vertex"], m["axis"], "%+.2f" % from_mm(m["mm"], unit)])
     return rows
 
 
@@ -388,8 +398,12 @@ def summary_md(infos, unit):
         def worst(lst):
             vals = [abs(v) for _, _, v in (lst or []) if v is not None]
             return ("%.2f" % from_mm(max(vals), u)) if vals else "-"
-        lines.append("| %s | %s | %d | %d | %s | %s |" % (inf["size"], inf["status"], inf["targets"], len(inf["moves"]),
-                                                          worst(inf["before"]), worst(inf["after"])))
+        if inf.get("protected"):
+            lines.append("| %s (base) | %s | %d | %d proposed, NOT applied | %s | %s |" % (
+                inf["size"], inf["status"], inf["targets"], len(inf["moves"]), worst(inf["before"]), worst(inf["before"])))
+        else:
+            lines.append("| %s | %s | %d | %d | %s | %s |" % (inf["size"], inf["status"], inf["targets"], len(inf["moves"]),
+                                                              worst(inf["before"]), worst(inf["after"])))
     lines.append("")
     rows = fit_rows(infos, u)
     if rows:

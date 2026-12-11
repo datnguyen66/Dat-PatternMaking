@@ -11,6 +11,25 @@ Mọi phép đo và mọi toạ độ đi qua `scripts/datpm.py` (Python 3.9+, c
 
 Trả lời người dùng bằng ngôn ngữ họ dùng (thường là tiếng Việt), giữ thuật ngữ tiếng Anh trong ngoặc khi có ích.
 
+## Khi được gọi: luôn bắt đầu bằng `review`, rồi hỏi
+
+Việc đầu tiên khi có file rập (và bảng thông số) là chạy:
+
+```bash
+python scripts/datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json] --out out/review
+```
+
+Lệnh này chạy liền **inspect → spec → points → check**, **không sửa gì**, và xuất `out/review/BAO_CAO_KIEM_TRA.md` + `BAO_CAO_KIEM_TRA.xlsx`. Báo cáo gồm: kết luận ĐẠT/CHƯA ĐẠT, POM lệch theo size, bước nhảy lệch, đường may không khớp, lỗi chi tiết, **đề xuất sửa chưa áp dụng** (size gốc được đánh dấu riêng), và mục "Bạn có muốn sửa không?" với các lựa chọn đánh số.
+- Chưa có map: báo cáo dừng ở mục 3 (điểm rập). Viết map theo `points/` và hỏi người dùng các điểm chưa rõ, rồi chạy lại `review` với `--map`.
+- Sau khi chạy: gửi người dùng đường dẫn báo cáo, tóm tắt kết luận và các POM lệch, rồi **hỏi họ chọn lựa chọn nào. Dừng lại chờ trả lời.**
+
+## Quy tắc đồng ý (bắt buộc)
+
+- **Không bao giờ sửa rập khi người dùng chưa đồng ý rõ ràng** trong tin nhắn của họ. Các lệnh làm thay đổi rập (`fix --confirm`, `grade --fit`, `grade --repair`, `repair`, `adjust`) chỉ chạy sau khi người dùng chọn lựa chọn đó. Việc người dùng hỏi kiểm tra không có nghĩa là đồng ý sửa.
+- **Size gốc (ví dụ M) không bao giờ bị sửa nếu người dùng không nói rõ "sửa cả size gốc"**. Chỉ khi đó mới thêm `--fix-base`. Engine khoá size gốc mặc định: `fix` và `grade --fit` chỉ đề xuất cho size gốc, không áp dụng.
+- `fix` không có `--confirm` chỉ in đề xuất, không ghi file. Có thể dùng nó để trình bày đề xuất.
+- `grade` mặc định **chỉ cộng bước nhảy**, không làm sạch, không hiệu chỉnh. Nếu báo cáo sau khi nhảy còn lệch, trình bày và hỏi người dùng có muốn `--fit` không.
+
 ## Quy tắc bắt buộc
 
 1. **Không bao giờ đo hay tính nhẩm.** Mọi con số về rập đến từ `datpm.py`. Không đọc toạ độ bằng mắt trên ảnh. Sai 2 mm ở một điểm sẽ lặp lại ở mọi size.
@@ -22,7 +41,7 @@ Trả lời người dùng bằng ngôn ngữ họ dùng (thường là tiếng 
 7. **Co rút (shrinkage) và dung sai.** Rập sản xuất thường đã cộng co rút vải: hỏi % co dọc (warp) và co ngang (weft) nếu khách có giặt/wash. Dung sai của khách là cho áo thành phẩm; rập phải chặt hơn nhiều (mặc định ±0,2–0,3 cm).
 8. **Không báo "đạt" khi báo cáo còn FAIL/ERR.** Kết luận lấy từ dòng `Verdict` của báo cáo. Mỗi FAIL phải đi kèm nguyên nhân và đề xuất sửa cụ thể: điểm nào, size nào, dời bao nhiêu, theo hướng nào.
 9. **Nhảy size xong luôn kiểm tra lại**: đo lại POM ở mọi size, đi đường may ở mọi size, kiểm tra bộ nhảy (nest). Một bộ rập nhảy size chưa đo lại thì chưa được giao.
-10. **Không tin rập gốc.** Rập của khách thường có lỗi: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch khỏi đường cắt, và nhất là **size gốc không đúng thông số**. Nếu chỉ cộng bước nhảy vào size gốc sai thì mọi size đều sai theo. Vì vậy `grade` mặc định **làm sạch rập gốc rồi hiệu chỉnh từng size về đúng thông số** (sửa tự động, xem `references/auto-correction.md`). Với bộ rập đã nhảy sẵn mà sai, dùng `fix`. Luôn đọc bảng "Automatic correction" và trình bày cho người dùng **điểm nào đã dời, size nào, bao nhiêu**. Dòng `cannot be reached` hoặc FAIL của bước làm sạch phải sửa trong CAD hoặc sửa map; không được bỏ qua.
+10. **Không tin rập gốc.** Rập của khách thường có lỗi: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch khỏi đường cắt, và nhất là **size gốc không đúng thông số**. Nếu chỉ cộng bước nhảy vào size gốc sai thì mọi size đều sai theo. `review` phát hiện điều này và đề xuất cách sửa; việc sửa (`fix --confirm`, `grade --fit`, `--repair`, `--fix-base`) chỉ làm khi người dùng đồng ý (xem `references/auto-correction.md`). Luôn trình bày cho người dùng **điểm nào sẽ dời / đã dời, size nào, bao nhiêu**. Dòng `cannot be reached` hoặc FAIL của bước làm sạch phải sửa trong CAD hoặc sửa map; không được bỏ qua.
 
 ## Quy trình làm việc
 
@@ -30,13 +49,14 @@ Chi tiết từng bước: `references/workflow.md`. Tóm tắt:
 
 | Bước | Lệnh | Kết quả cần xem |
 |---|---|---|
+| 0. **Xem tổng quát (luôn làm đầu tiên)** | `datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json] --out out/review` | `BAO_CAO_KIEM_TRA.md/.xlsx`: gộp bước 1, 2, 3, 5; đề xuất sửa chưa áp dụng; câu hỏi cho người dùng |
 | 1. Xem file rập | `datpm.py inspect rap.dxf --out out/inspect` | đơn vị, size, tên mảnh, số lượng, canh sợi, đường may, bấm, cảnh báo |
 | 2. Đọc bảng thông số | `datpm.py spec thongso.xlsx --out out/spec` | đơn vị, cột size, dung sai, **lỗi trong bảng** |
 | 3. Đánh số điểm | `datpm.py points rap.dxf --piece FRONT --out out/points` | danh sách điểm (idx, TURN/curve, toạ độ theo canh sợi), SVG đánh số |
 | 4. Viết map đo POM | tạo `pom_map.json` (mẫu: `templates/`) | mỗi POM = công thức đo trên mảnh rập |
 | 5. Kiểm tra | `datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json --nest --out out/check` | `report.md`, `report.xlsx`, `nest_*.svg` |
-| 6. Sửa (nếu cần) | tự động: `datpm.py fix rap.dxf --spec ... --map ... --out out/fix`; bằng tay: `datpm.py adjust rap.dxf --map ... --moves sua.json --spec ... --out out/fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo lại |
-| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | làm sạch size gốc, nhảy size, hiệu chỉnh từng size về thông số; `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
+| 6. Sửa (chỉ khi người dùng đồng ý) | tự động: `datpm.py fix rap.dxf --spec ... --map ... --base M --out out/fix --confirm` (thêm `--fix-base` chỉ khi người dùng cho sửa size gốc); bằng tay: `datpm.py adjust rap.dxf --map ... --moves sua.json --spec ... --out out/fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo lại |
+| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | cộng bước nhảy, đo lại; `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo. Còn lệch thì hỏi người dùng có muốn `--fit` (và `--repair`) không |
 | 8. Giao sản xuất | checklist `references/production-checklist.md` | DXF đúng định dạng nhà máy dùng + báo cáo Excel |
 
 Các lệnh khác:
@@ -89,7 +109,7 @@ Nguyên tắc, cách phân bổ bước nhảy cho thân, tay, cổ, quần, vá
 - Đặt quy tắc cho **mọi điểm góc (turn point)**. Điểm cong ở giữa được dời tỷ lệ theo chiều dài đường cong. Điểm không đổi vẫn phải khai báo `0, 0`.
 - Hệ trục theo canh sợi. Chọn điểm gốc (zero point) giữ đứng yên, ví dụ giữa trước tại lai hoặc ngực, và giữ nhất quán.
 - Điểm góc không có quy tắc là **FAIL** trong báo cáo, vì hình dạng góc đó không được kiểm soát.
-- `grade` chạy 4 bước: (1) làm sạch size gốc và đánh số lại điểm trong map; (2) cộng bước nhảy theo quy tắc; (3) **hiệu chỉnh**: với mỗi size, dời các điểm có quy tắc, chỉ theo trục mà quy tắc nhảy (điểm `dx: 0` như giữa trước gập vải không bao giờ bị dời ngang), cho đến khi mọi POM bằng thông số và mọi đường may khớp; (4) đo lại toàn bộ. Thêm `--no-fit` nếu chỉ muốn cộng bước nhảy (để so sánh), `--no-repair` nếu không muốn làm sạch.
+- `grade` mặc định: cộng bước nhảy theo quy tắc rồi đo lại toàn bộ. **Không sửa size gốc, không hiệu chỉnh.** Khi người dùng đồng ý, thêm: `--repair` (làm sạch size gốc, đánh số lại map); `--fit` (**hiệu chỉnh** các size đã nhảy: dời điểm có quy tắc, chỉ theo trục mà quy tắc nhảy, cho đến khi mọi POM bằng thông số và mọi đường may khớp; size gốc vẫn khoá); `--fix-base` (cho phép sửa cả size gốc).
 - Kết quả gồm `graded_nest.dxf` (mỗi size một block) và `base_with_rules.dxf` + `base_with_rules.rul` (size gốc đã hiệu chỉnh + bảng quy tắc ASTM đọc lại từ hình đã hiệu chỉnh, dựng lại khớp từng điểm). Hỏi nhà máy hoặc khách dùng hệ CAD nào để giao đúng kiểu. Nhảy xong phải đọc báo cáo kiểm tra tự động đi kèm.
 - Khi chỉ có một size gốc, máy không phân biệt được lỗi thuộc mảnh nào nếu POM đo trên nhiều mảnh (ví dụ 1/2 ngực = thân trước + thân sau). Khi đó phần sửa được chia giữa các mảnh. Đọc bảng điểm đã dời; nếu biết mảnh nào sai, khoá hoặc tăng độ cứng các điểm còn lại bằng khối `fit` trong map rồi chạy lại.
 
