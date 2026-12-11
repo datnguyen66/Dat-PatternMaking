@@ -36,18 +36,21 @@ python skills/dat-pattern-making/scripts/datpm.py check rap.dxf --spec thongso.x
 | Đọc và **soát lỗi** bảng thông số (bước nhảy đổi dấu, nhảy giật, thiếu size, phân số inch) | `spec` | `spec.json`, `spec_check.md` |
 | Đánh số điểm rập để đặt tên điểm mốc (HPS, nách, đáy…) | `points` | danh sách điểm + SVG đánh số |
 | **Kiểm tra rập theo thông số** ở mọi size: POM, bước nhảy, đi đường may, toàn vẹn mảnh, bộ nhảy | `check` | `report.md`, `report.xlsx` (tô màu), CSV, SVG |
-| **Sửa rập**: dời điểm theo size, đường cong và đường may đi theo, tự kiểm tra lại | `adjust` | `adjusted.dxf` + báo cáo |
-| **Nhảy size** từ size gốc bằng quy tắc viết theo bước nhảy của spec | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
+| **Làm sạch rập lỗi**: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch/trùng; map tự đánh số lại | `repair` | `repaired.dxf`, `repair_log.csv` |
+| **Tự sửa rập về đúng thông số**: dời điểm của size lỗi cho tới khi mọi POM đúng và mọi đường may khớp; tự tìm mảnh bị lệch | `fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo |
+| **Sửa rập bằng tay**: dời điểm theo size, đường cong và đường may đi theo, tự kiểm tra lại | `adjust` | `adjusted.dxf` + báo cáo |
+| **Nhảy size** từ size gốc: làm sạch → cộng bước nhảy → **hiệu chỉnh từng size về đúng thông số** → đo lại | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
 | Dựng đủ size từ size gốc + file RUL của khách | `expand`, `check --rul` | bộ nhảy + báo cáo |
 | Rút quy tắc nhảy từ bộ rập đã nhảy, kiểm tra độ đều | `rules` | `grade_rules.csv`, `extracted.rul` |
 | Ghi lại DXF/SVG | `export` | DXF AAMA, SVG |
-| Tự kiểm tra engine | `selftest` | 15 bài test |
+| Tự kiểm tra engine | `selftest` | 21 bài test |
 
 ### Đọc được
 - **DXF AAMA / ASTM D6673** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D) và DXF thường (AutoCAD, Illustrator) với layer đặt tên.
 - POLYLINE, LWPOLYLINE (cả cung bulge), LINE, ARC, CIRCLE, SPLINE, TEXT, MTEXT, INSERT/BLOCK.
 - Chữ `Piece Name / Size / Quantity / Material`, điểm nhảy `# n`, file **.RUL**.
 - Đơn vị mm/cm/inch (tự nhận, hoặc chỉ định).
+- Tên chi tiết tiếng Trung (GBK, Big5…, kể cả khi bị lỗi font thành `Ç°Æ¬`) và tiếng Việt có dấu được **tự đổi sang tiếng Việt không dấu, viết hoa, viết liền**: 前片 → `THANTRUOC`, 后片 → `THANSAU`, 袖子 → `TAY`, 领座 → `CHANCO`, `Thân Trước` → `THANTRUOC`. Từ điển hơn 150 thuật ngữ may, bổ sung được bằng `--name-map`; giữ tên gốc bằng `--keep-names`.
 - Bảng thông số **.xlsx, .csv, .tsv, .json**: phân số inch (`12 1/2`, `12½`), dấu phẩy thập phân, dung sai `±1/2`, `+1/-0.5`, hai cột Tol.
 
 ### Kiểm tra
@@ -61,7 +64,8 @@ python skills/dat-pattern-making/scripts/datpm.py check rap.dxf --spec thongso.x
 - Quy tắc viết bằng **mã POM của bảng thông số**, ví dụ `"UA": {"dx": "CHEST/2", "dy": "LENGTH - AD"}`. Bước nhảy không đều (size break) được tính tự động.
 - Hệ trục theo canh sợi, điểm gốc tuỳ chọn. Điểm cong nội suy theo tỷ lệ chiều dài; đường may, bấm, canh sợi, lỗ khoan đi theo.
 - Xuất **DXF AAMA** đủ size và **size gốc + RUL ASTM** (mọi đỉnh có quy tắc, CAD đọc vào tái tạo chính xác từng size).
-- Tự kiểm tra lại bộ đã nhảy.
+- **Rập gốc sai vẫn ra rập đúng**: size gốc được làm sạch, rồi mỗi size được hiệu chỉnh (chỉ dời điểm có quy tắc, theo trục nó nhảy) cho tới khi mọi POM bằng thông số và mọi đường may khớp. Bảng "điểm đã dời" cho biết rập gốc sai ở đâu, bao nhiêu.
+- Tự kiểm tra lại bộ đã nhảy; điểm góc không có quy tắc bị báo FAIL.
 
 ## Cài đặt
 
@@ -116,20 +120,24 @@ skills/dat-pattern-making/
     spec.py                  đọc bảng thông số (xlsx/csv/json), soát lỗi
     measure.py               điểm đặt tên, phép đo, POM, so thông số, đi đường may
     grade.py                 nhảy size, RUL, rút quy tắc, kiểm tra nest, sửa điểm
+    repair.py                làm sạch rập lỗi, đánh số lại map
+    names.py                 đổi tên chi tiết sang tiếng Việt không dấu (前片 → THANTRUOC)
+    solve.py                 hiệu chỉnh từng size về đúng thông số và đường may
     checks.py                kiểm tra toàn vẹn mảnh
     report.py                Markdown, CSV, XLSX, SVG 1:1
     geom.py, model.py        hình học, mô hình dữ liệu
   references/                quy trình, đặc tả map/rules, cách đo POM, nhảy size,
                              DXF AAMA/ASTM, bảng thông số, dung sai & co rút,
-                             đi đường may, checklist sản xuất, sự cố, thuật ngữ
-  templates/                 map đo áo/quần, quy tắc nhảy áo/quần, layer map, file sửa, spec mẫu
+                             đi đường may, làm sạch & hiệu chỉnh tự động,
+                             checklist sản xuất, sự cố, thuật ngữ
+  templates/                 map đo áo/quần, quy tắc nhảy áo/quần, layer map, file sửa, spec mẫu, từ điển tên chi tiết
   examples/basic-tee/        ví dụ hoàn chỉnh
-  tests/                     test_datpm.py (15 test), make_example.py
+  tests/                     test_datpm.py (21 test), make_example.py
 ```
 
 ## Độ tin cậy và giới hạn
 
-- Engine đã được kiểm chứng bằng test: đọc lại rập do chính nó ghi; đọc DXF do thư viện ezdxf tạo (R2018: LWPOLYLINE bulge, MTEXT, SPLINE, INSERT); DXF/XLSX nó ghi được ezdxf/openpyxl mở không lỗi; phát hiện lỗi cố ý cài vào rập (nách lệch 15 mm, sườn dài 10 mm); nhảy size từ size gốc trùng tuyệt đối với rập vẽ từng size tại mọi điểm góc; vòng RUL ghi → đọc → dựng lại trùng < 0,02 mm.
+- Engine đã được kiểm chứng bằng test: đọc lại rập do chính nó ghi; đọc DXF do thư viện ezdxf tạo (R2018: LWPOLYLINE bulge, MTEXT, SPLINE, INSERT); DXF/XLSX nó ghi được ezdxf/openpyxl mở không lỗi; phát hiện lỗi cố ý cài vào rập (nách lệch 15 mm, sườn dài 10 mm); nhảy size từ size gốc trùng tuyệt đối với rập vẽ từng size tại mọi điểm góc; vòng RUL ghi → đọc → dựng lại trùng < 0,02 mm. Rập gốc cố ý làm lỗi nặng (ngực +0,8 cm, dài −0,5 cm, vai, sườn trước/sau lệch 6 mm, đầu tay +7 mm, gai nhọn, điểm trùng): nhảy size kiểu cũ ra NOT READY (12 POM FAIL, 12 đường may lệch); nhảy size có làm sạch và hiệu chỉnh ra PASS (40/40 POM, 12/12 đường may) trong chưa tới 1 giây. Bộ rập đã nhảy có lỗi ở size S và L: `fix` tìm đúng mảnh sai và giữ nguyên các size đúng.
 - **Chưa thử trên file xuất thật từ từng hệ CAD.** Lần đầu dùng với Gerber/Lectra/Optitex… hãy `inspect` và mở thử DXF đầu ra trong CAD đích. Nếu gặp khác biệt, xem `CONTRIBUTING.md`.
 - Không đọc DXF nhị phân, file gốc của CAD (.MDL, .PDS, .ZPRJ…), .xls, PDF.
 - Cách đo POM phụ thuộc định nghĩa của khách. Map đo do agent và người dùng lập và xác nhận; đây là chỗ cần kiểm tra kỹ nhất.

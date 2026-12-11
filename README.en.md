@@ -36,18 +36,21 @@ python skills/dat-pattern-making/scripts/datpm.py check pattern.dxf --spec spec.
 | Read and **sanity-check** the spec sheet (increments that change sign, irregular jumps, missing sizes, inch fractions) | `spec` | `spec.json`, `spec_check.md` |
 | Number the points of a piece to name the landmarks (HPS, underarm, crotch…) | `points` | point list + numbered SVG |
 | **Check the pattern against the spec** in every size: POM, increments, seam walking, piece integrity, graded nest | `check` | `report.md`, `report.xlsx` (colour coded), CSV, SVG |
-| **Correct the pattern**: move points per size, curves and sew lines follow, then re-check | `adjust` | `adjusted.dxf` + report |
-| **Grade** the base size with rules written from the spec increments | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, report |
+| **Clean a faulty pattern**: duplicate points, spikes, small self-crossing loops, stray or doubled notches; the POM map is renumbered | `repair` | `repaired.dxf`, `repair_log.csv` |
+| **Correct the pattern to the spec automatically**: move the points of the faulty sizes until every POM meets the spec and every seam walks; finds which piece is off | `fix` | `fixed.dxf` + table of moved points + report |
+| **Correct the pattern by hand**: move points per size, curves and sew lines follow, then re-check | `adjust` | `adjusted.dxf` + report |
+| **Grade** the base size: clean → add the increments → **fit every size to the spec** → re-check | `grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, report |
 | Build every size from a base size + the customer's RUL file | `expand`, `check --rul` | graded nest + report |
 | Extract grade rules from an already graded pattern and check their regularity | `rules` | `grade_rules.csv`, `extracted.rul` |
 | Write DXF/SVG again | `export` | AAMA DXF, SVG |
-| Test the engine | `selftest` | 15 tests |
+| Test the engine | `selftest` | 21 tests |
 
 ### Reads
 - **AAMA / ASTM D6673 DXF** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D), and plain DXF (AutoCAD, Illustrator) with named layers.
 - POLYLINE, LWPOLYLINE (bulge arcs included), LINE, ARC, CIRCLE, SPLINE, TEXT, MTEXT, INSERT/BLOCK.
 - `Piece Name / Size / Quantity / Material` texts, `# n` grade points, **.RUL** files.
 - mm / cm / inch units (detected or given).
+- Chinese piece names (GBK, Big5…, even when garbled as `Ç°Æ¬`) and Vietnamese names with accents are **renamed to Vietnamese without accents, upper case, in one word**: 前片 → `THANTRUOC` (front), 后片 → `THANSAU` (back), 袖子 → `TAY` (sleeve), 领座 → `CHANCO` (collar stand), `Thân Trước` → `THANTRUOC`. The glossary of 150+ garment terms can be extended with `--name-map`; `--keep-names` keeps the original names.
 - Spec sheets in **.xlsx, .csv, .tsv, .json**: inch fractions (`12 1/2`, `12½`), decimal commas, tolerances like `±1/2` or `+1/-0.5`, separate Tol columns.
 
 ### Checks
@@ -61,7 +64,8 @@ python skills/dat-pattern-making/scripts/datpm.py check pattern.dxf --spec spec.
 - Rules use the **POM codes of the spec**, e.g. `"UA": {"dx": "CHEST/2", "dy": "LENGTH - AD"}`. Uneven increments (size breaks) are handled automatically.
 - Axes follow the grain line; the zero point is your choice. Curve points are interpolated along the outline; sew lines, notches, grain lines and drill holes follow.
 - Exports **AAMA DXF** with every size, and **base size + ASTM RUL** (every vertex has a rule, so the CAD system rebuilds each size exactly).
-- The graded pattern is checked again automatically.
+- **A faulty base still gives a correct pattern**: the base is cleaned, then each size is fitted (only ruled points move, along the axes they grade) until every POM equals the spec and every seam walks. The table of moved points shows where the base was wrong and by how much.
+- The graded pattern is checked again automatically; a turn point without a rule is a FAIL.
 
 ## Installation
 
@@ -118,20 +122,24 @@ skills/dat-pattern-making/
     spec.py                  read spec sheets (xlsx/csv/json), sanity checks
     measure.py               named points, measurements, POM, spec comparison, seam walking
     grade.py                 grading, RUL, rule extraction, nest checks, point correction
+    repair.py                clean faulty patterns, renumber the map
+    names.py                 piece names to Vietnamese without accents (前片 → THANTRUOC)
+    solve.py                 fit every size to the spec and the seams
     checks.py                piece integrity checks
     report.py                Markdown, CSV, XLSX, 1:1 SVG
     geom.py, model.py        geometry, data model
   references/                workflow, map/rules formats, measuring POMs, grading,
                              AAMA/ASTM DXF, spec sheets, tolerances & shrinkage,
-                             seam walking, production checklist, troubleshooting, glossary
-  templates/                 POM maps for tops/pants, grade rules for tops/pants, layer map, moves file, spec template
+                             seam walking, automatic cleaning & correction,
+                             production checklist, troubleshooting, glossary
+  templates/                 POM maps for tops/pants, grade rules for tops/pants, layer map, moves file, spec template, piece-name glossary
   examples/basic-tee/        complete worked example
-  tests/                     test_datpm.py (15 tests), make_example.py
+  tests/                     test_datpm.py (21 tests), make_example.py
 ```
 
 ## Reliability and limits
 
-- The engine is covered by tests. It reads back the patterns it writes. It reads DXF created by the ezdxf library (R2018: LWPOLYLINE with bulges, MTEXT, SPLINE, INSERT). The DXF and XLSX files it writes open without errors in ezdxf and openpyxl. It catches errors planted in a pattern (underarm off by 15 mm, side seam 10 mm too long). Grading from the base size matches a size-by-size draft exactly at every turn point. A RUL round trip (write → read → rebuild) matches within 0.02 mm.
+- The engine is covered by tests. It reads back the patterns it writes. It reads DXF created by the ezdxf library (R2018: LWPOLYLINE with bulges, MTEXT, SPLINE, INSERT). The DXF and XLSX files it writes open without errors in ezdxf and openpyxl. It catches errors planted in a pattern (underarm off by 15 mm, side seam 10 mm too long). Grading from the base size matches a size-by-size draft exactly at every turn point. A RUL round trip (write → read → rebuild) matches within 0.02 mm. A base planted with heavy faults (chest +0.8 cm, length −0.5 cm, shoulder, front/back side seams 6 mm apart, sleeve cap +7 mm, a spike and a doubled point) graded the old way is NOT READY (12 POM FAIL, 12 seams off); graded with cleaning and fitting it is PASS (40/40 POM, 12/12 seams) in under a second. On a graded set with faults in sizes S and L, `fix` finds the faulty piece and leaves the correct sizes untouched.
 - **Not yet tested on real exports from each CAD system.** The first time you use it with Gerber, Lectra, Optitex…, run `inspect` and open the exported DXF in the target CAD. If something differs, see `CONTRIBUTING.md`.
 - Does not read binary DXF, native CAD files (.MDL, .PDS, .ZPRJ…), .xls or PDF.
 - How a POM is measured depends on the customer's definition. The POM map is drafted by the agent and confirmed by the user; it is the part that needs the closest review.

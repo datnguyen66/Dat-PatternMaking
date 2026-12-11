@@ -5,10 +5,14 @@
   datpm.py points   pattern.dxf --piece FRONT        numbered points of a piece, to name landmarks
   datpm.py spec     spec.xlsx                        read and sanity-check the customer spec
   datpm.py check    pattern.dxf --map m.json --spec spec.xlsx    full QA report (POM, grading, seams, integrity)
-  datpm.py grade    base.dxf --rules g.json --spec spec.xlsx     grade the base size, export DXF/RUL, re-check
+  datpm.py grade    base.dxf --rules g.json --spec spec.xlsx     clean the base, grade it, fit every size
+                                                     to the spec (default), export DXF/RUL, re-check
   datpm.py expand   base.dxf --rul file.rul          build all sizes from a base DXF + RUL table
   datpm.py rules    graded.dxf                       extract grade rules from a graded nest + nest checks
   datpm.py adjust   pattern.dxf --map m.json --moves fix.json [--spec s.xlsx]   correct points, re-check
+  datpm.py repair   pattern.dxf                      clean duplicate points, spikes, small loops, stray notches
+  datpm.py fix      pattern.dxf --map m.json --spec s.xlsx [--rules g.json]   move grade points of every size
+                                                     until each POM equals the spec and each seam walks
   datpm.py export   pieces.json --format dxf|svg     write pieces again (AAMA DXF, SVG)
   datpm.py selftest                                  run the built-in test
 
@@ -27,7 +31,10 @@ import dxfio  # noqa: E402
 import geom  # noqa: E402
 import grade  # noqa: E402
 import measure  # noqa: E402
+import names  # noqa: E402
+import repair  # noqa: E402
 import report  # noqa: E402
+import solve  # noqa: E402
 import spec as specmod  # noqa: E402
 from model import PatternSet, fmt, from_mm, norm_unit  # noqa: E402
 
@@ -45,7 +52,17 @@ def load_pattern(path, a):
             ps.order_sizes(sizes)
         return ps
     ps = dxfio.read_pattern(path, layer_map=lm, units=getattr(a, "units", None), size_list=sizes,
-                            rul=getattr(a, "rul", None))
+                            rul=getattr(a, "rul", None), encoding=getattr(a, "encoding", None))
+    if any(ord(ch) > 127 for p in ps.pieces for ch in p.name):
+        print("Text encoding of the DXF: %s (%s)" % (ps.meta.get("encoding"), ps.meta.get("encoding_how")))
+    if not getattr(a, "keep_names", False):
+        mapping, notes = names.rename_pieces(ps, names.load_glossary(getattr(a, "name_map", None)))
+        if mapping:
+            ps.meta["renamed"] = mapping
+            print("Piece names in Vietnamese (no accents): %s" % ", ".join(
+                "%s -> %s" % (names.rescue_mojibake(o), n) for o, n in mapping.items()))
+        for n in notes:
+            print("  ! " + n)
     return ps
 
 
@@ -159,7 +176,7 @@ def load_spec(a):
 
 
 # ---------------------------------------------------------------- check
-def run_check(ps, pmap, sp, a, d, title="Pattern check"):
+def run_check(ps, pmap, sp, a, d, title="Pattern check", extra_issues=None, extra_md=""):
     u = norm_unit(a.unit or (sp["unit"] if sp else pmap.get("unit", "cm")))
     sizes = ps.sizes
     if sp:
@@ -174,6 +191,7 @@ def run_check(ps, pmap, sp, a, d, title="Pattern check"):
         sizes = order
     res = measure.run(ps, pmap, sp, sizes, default_tol=a.default_tol) if pmap else None
     issues = [] if a.no_integrity else checks.run(ps)
+    issues += list(extra_issues or [])
     if sp:
         for i in sp.get("issues", []):
             if i["level"] in ("FAIL", "WARN"):
@@ -182,7 +200,7 @@ def run_check(ps, pmap, sp, a, d, title="Pattern check"):
         for i in grade.nest_checks(ps):
             issues.append({"level": i["level"], "piece": i["piece"], "size": "", "msg": i["msg"]})
     md = report.markdown(ps, res or {"rows": [], "grade": [], "seams": [], "notes": [], "errors": [], "base": ps.sample_size, "ptol_mm": 0},
-                         issues, sp, u, title)
+                         issues, sp, u, title, extra_md)
     with open(os.path.join(d, "report.md"), "w", encoding="utf-8") as f:
         f.write(md)
     sheets = []
@@ -241,14 +259,82 @@ def cmd_check(a):
 
 
 # ---------------------------------------------------------------- grade
+def repair_step(ps, pmap, a, base=None):
+    """Clean the pattern (unless --no-repair). Returns (ps, pmap, issue rows)."""
+    if getattr(a, "no_repair", False):
+        return ps, pmap, []
+    fixed, maps, rows = repair.repair_set(ps)
+    notes = []
+    if pmap:
+        pmap, notes = repair.remap_map(pmap, maps, ps, base or ps.sample_size or (ps.sizes[0] if ps.sizes else ""))
+    nfix = sum(1 for r in rows if r["level"] == "FIXED")
+    nfail = sum(1 for r in rows if r["level"] == "FAIL")
+    print("Cleaning: %d fix(es) made, %d fault(s) to fix in the CAD system" % (nfix, nfail))
+    for r in rows:
+        if r["level"] != "FIXED":
+            print("  %s %s %s: %s" % (r["level"], r["piece"], r["size"], r["msg"]))
+    for n in notes:
+        print("  map: " + n)
+    return fixed, pmap, rows
+
+
+def rules_from_geometry(out):
+    """Grade rule table (file axes, mm, relative to the base) read back from the final pieces."""
+    rules = {}
+    for name in out.piece_names():
+        b = out.get(name, out.sample_size)
+        if b is None:
+            continue
+        for s in out.sizes:
+            p = out.get(name, s)
+            if p is None or len(p.boundary) != len(b.boundary):
+                continue
+            for k, rid in b.grade.items():
+                rules.setdefault(rid, {})[s] = (p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
+    return rules
+
+
+def fit_step(ps, pmap, sp, a, movable=None):
+    """Fit every size to the spec. Returns (ps, markdown, issue rows)."""
+    u = norm_unit(a.unit or (sp["unit"] if sp else pmap.get("unit", "cm")))
+    opts = {"goal": a.fit_goal, "max_move_mm": a.max_move * 10.0}
+    out, infos = solve.fit(ps, pmap, sp, ps.sizes, movable, opts)
+    md = solve.summary_md(infos, u)
+    rows = []
+    for inf in infos:
+        print("  fit %s: %s, %d point move(s), %d iteration(s)" % (inf["size"], inf["status"], len(inf["moves"]), inf["iterations"]))
+        for t in inf["unreachable"]:
+            rows.append({"level": "FAIL", "piece": "FIT", "size": inf["size"], "msg": "cannot be corrected automatically: " + t})
+        for m in inf["moves"]:
+            rows.append({"level": "FIXED", "piece": m["piece"], "size": inf["size"],
+                         "msg": "%s moved %+.2f %s along %s to meet the spec" % (m["point"], from_mm(m["mm"], u), u, m["axis"])})
+    return out, md, rows
+
+
 def cmd_grade(a):
     ps = load_pattern(a.file, a)
     g = grade.load_rules(a.rules)
     sp = load_spec(a)
     pmap = measure.load_map(a.map) if a.map else None
     sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else None
+    base = str(a.base or g.get("base") or ps.sample_size or "")
+    ps, pmap, extra = repair_step(ps, pmap, a, base)
     out, rep = grade.apply(ps, g, pmap, sp, sizes, a.base)
+    for p in rep["pieces"]:
+        if rep["pieces"][p]["unruled_turns"]:
+            extra.append({"level": "FAIL", "piece": p, "size": "",
+                          "msg": "turn points %s have no grade rule: they were interpolated, the corner shape is not controlled. "
+                                 "Give each a rule (0,0 if it does not move)" % ", ".join(map(str, rep["pieces"][p]["unruled_turns"][:20]))})
     d = outdir(a, "out_grade")
+    fit_md = ""
+    if a.no_fit or not (pmap and sp):
+        if not a.no_fit:
+            print("! no fit to spec: give --map and --spec to correct every size to the spec")
+    else:
+        mv = solve.movable_from_rules(g, sp, out.sizes, out.sample_size)
+        print("Fitting every size to the spec (points that grade, along their grading axes)...")
+        out, fit_md, rows = fit_step(out, pmap, sp, a, mv)
+        extra += rows
     ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
     out.meta = {"file": os.path.join(d, "graded_nest.dxf")}
     out.source_unit = ou
@@ -257,10 +343,11 @@ def cmd_grade(a):
     dxfio.write_pattern(out, os.path.join(d, "graded_nest.dxf"), unit=ou)
     base_only = PatternSet()
     base_only.style, base_only.sample_size, base_only.sizes = out.style, out.sample_size, [out.sample_size]
+    base_only.encoding = out.encoding
     base_only.pieces = [p for p in out.pieces if p.size == out.sample_size]
     base_only.grade_table = out.grade_table
     dxfio.write_pattern(base_only, os.path.join(d, "base_with_rules.dxf"), unit=ou, with_grade=True)
-    dxfio.write_rul(os.path.join(d, "base_with_rules.rul"), out.sizes, out.sample_size, rep["rules_mm"], ou, out.grade_table)
+    dxfio.write_rul(os.path.join(d, "base_with_rules.rul"), out.sizes, out.sample_size, rules_from_geometry(out), ou, out.grade_table)
     with open(os.path.join(d, "grade_report.json"), "w", encoding="utf-8") as f:
         json.dump({"warnings": rep["warnings"], "pieces": rep["pieces"],
                    "per_break": {k: v for k, v in rep["per_break"].items()}}, f, ensure_ascii=False, indent=1)
@@ -271,8 +358,68 @@ def cmd_grade(a):
           "(AAMA base size + grade rule table), graded_pieces.json, grade_report.json" % d)
     if pmap or sp:
         a.nest = True
-        return run_check(out, pmap, sp, a, d, "Graded pattern check")
-    return 0
+        return run_check(out, pmap, sp, a, d, "Graded pattern check", extra, fit_md)
+    return 1 if any(r["level"] == "FAIL" for r in extra) else 0
+
+
+def cmd_repair(a):
+    ps = load_pattern(a.file, a)
+    fixed, maps, rows = repair.repair_set(ps)
+    d = outdir(a, "out_repair")
+    fixed.meta = dict(ps.meta, file=os.path.join(d, "repaired.dxf"))
+    fixed.save(os.path.join(d, "repaired_pieces.json"))
+    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
+    dxfio.write_pattern(fixed, os.path.join(d, "repaired.dxf"), unit=ou)
+    report.write_csv(os.path.join(d, "repair_log.csv"), *report.issue_table(rows))
+    if a.map:
+        pmap = measure.load_map(a.map)
+        pm2, notes = repair.remap_map(pmap, maps, ps, ps.sample_size or ps.sizes[0])
+        with open(os.path.join(d, "pom_map_repaired.json"), "w", encoding="utf-8") as f:
+            json.dump(pm2, f, ensure_ascii=False, indent=1)
+        for n in notes:
+            print("  map: " + n)
+    print(report.md_table(*report.issue_table(rows)) if rows else "Nothing to clean.")
+    print("Written %s/repaired.dxf, repaired_pieces.json, repair_log.csv%s (the original file is unchanged)"
+          % (d, ", pom_map_repaired.json" if a.map else ""))
+    return 1 if any(r["level"] == "FAIL" for r in rows) else 0
+
+
+def cmd_fix(a):
+    ps = load_pattern(a.file, a)
+    pmap = measure.load_map(a.map)
+    sp = load_spec(a)
+    if not sp:
+        raise ValueError("fix needs the customer spec (--spec)")
+    if a.sizes_only:
+        keep = [s.strip() for s in a.sizes_only.split(",")]
+    else:
+        keep = None
+    ps, pmap, extra = repair_step(ps, pmap, a)
+    order = [s for s in sp["sizes"] if s in ps.sizes] + [s for s in ps.sizes if s not in sp["sizes"]]
+    ps.sizes = order
+    mv = None
+    if a.rules:
+        g = grade.load_rules(a.rules)
+        mv = solve.movable_from_rules(g, sp, [s for s in g.get("sizes", ps.sizes) if s in ps.sizes] or ps.sizes,
+                                      a.base or g.get("base") or ps.sample_size)
+    work = ps
+    if keep:
+        work_sizes = [s for s in ps.sizes if s in keep]
+        saved = ps.sizes
+        ps.sizes = work_sizes
+        work, fit_md, rows = fit_step(ps, pmap, sp, a, mv)
+        work.sizes = saved
+    else:
+        work, fit_md, rows = fit_step(ps, pmap, sp, a, mv)
+    extra += rows
+    d = outdir(a, "out_fix")
+    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
+    work.meta = dict(ps.meta, file=os.path.join(d, "fixed.dxf"))
+    work.save(os.path.join(d, "fixed_pieces.json"))
+    dxfio.write_pattern(work, os.path.join(d, "fixed.dxf"), unit=ou)
+    print("Written %s/fixed.dxf and fixed_pieces.json (the original file is unchanged)" % d)
+    a.nest = a.nest or len(work.sizes) > 1
+    return run_check(work, pmap, sp, a, d, "Corrected pattern check", extra, fit_md)
 
 
 def cmd_expand(a):
@@ -381,6 +528,10 @@ def main(argv=None):
             p.add_argument("--layer-map", help="JSON {layer name: ASTM layer number} for named layers")
             p.add_argument("--sizes", help="size order, comma separated (also used to read sizes from block names)")
             p.add_argument("--rul", help="RUL grade rule table that goes with the DXF")
+            p.add_argument("--encoding", help="text encoding of the DXF if names read wrong: gbk, big5, cp1258, cp1252, utf-8")
+            p.add_argument("--keep-names", action="store_true",
+                           help="keep Chinese/Vietnamese piece names as they are (default: Vietnamese, no accents, upper case: THANTRUOC)")
+            p.add_argument("--name-map", help="JSON glossary for piece names, e.g. {\"领座\": \"Chân cổ\"}")
         p.add_argument("--out", help="output folder")
         p.add_argument("--unit", help="unit for reports: cm, mm, in")
 
@@ -413,6 +564,13 @@ def main(argv=None):
         p.add_argument("--no-integrity", action="store_true", help="skip piece integrity checks")
         p.add_argument("--nest", action="store_true", help="also check the graded nest (increments, crossings)")
 
+    def fitargs(p):
+        p.add_argument("--no-repair", action="store_true", help="do not clean the pattern first")
+        p.add_argument("--fit-goal", type=float, default=0.25,
+                       help="fit each POM/seam to this fraction of its tolerance (default 0.25)")
+        p.add_argument("--max-move", type=float, default=4.0,
+                       help="largest move of one point, in cm (default 4)")
+
     p = sub.add_parser("check")
     common(p)
     specargs(p)
@@ -428,7 +586,23 @@ def main(argv=None):
     p.add_argument("--base", help="base (sample) size")
     p.add_argument("--grade-sizes", help="sizes to produce, comma separated (default: rules or spec sizes)")
     p.add_argument("--dxf-unit", help="unit of the written DXF/RUL: mm (default) or in")
+    fitargs(p)
+    p.add_argument("--no-fit", action="store_true", help="only add the increments; do not correct the sizes to the spec")
     p.set_defaults(fn=cmd_grade)
+    p = sub.add_parser("repair")
+    common(p)
+    p.add_argument("--map", help="POM map: written again with the new vertex numbers")
+    p.add_argument("--dxf-unit")
+    p.set_defaults(fn=cmd_repair)
+    p = sub.add_parser("fix")
+    common(p)
+    specargs(p)
+    fitargs(p)
+    p.add_argument("--rules", help="grade rules JSON: only ruled points move, along the axes they grade")
+    p.add_argument("--base")
+    p.add_argument("--sizes-only", help="correct only these sizes, comma separated")
+    p.add_argument("--dxf-unit")
+    p.set_defaults(fn=cmd_fix)
     p = sub.add_parser("expand")
     common(p)
     p.set_defaults(fn=cmd_expand)

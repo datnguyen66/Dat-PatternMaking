@@ -55,6 +55,9 @@ class Resolver:
         for n in names:
             if n.upper() == real.upper():
                 return n
+        for p in self.ps.pieces:   # name before translation (前片), see names.py
+            if str(p.extra.get("original_name", "")).upper() == str(real).upper():
+                return p.name
         hits = [n for n in names if fnmatch.fnmatch(n.upper(), real.upper())]
         if len(hits) == 1:
             return hits[0]

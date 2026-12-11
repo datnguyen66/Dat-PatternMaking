@@ -184,6 +184,7 @@ class PatternSet:
         self.warnings = []
         self.rules = None         # {rule_id: {size: (dx, dy)}} in mm, from a RUL file
         self.meta = {}
+        self.encoding = None      # text encoding of the source DXF (kept when writing)
 
     def piece_names(self):
         seen = []
@@ -216,7 +217,7 @@ class PatternSet:
     def to_json(self):
         return {"style": self.style, "sample_size": self.sample_size, "sizes": self.sizes,
                 "units": "mm", "source_unit": self.source_unit, "grade_table": self.grade_table,
-                "warnings": self.warnings, "meta": self.meta,
+                "warnings": self.warnings, "meta": self.meta, "encoding": self.encoding,
                 "rules": {k: {s: list(v) for s, v in d.items()} for k, d in (self.rules or {}).items()} or None,
                 "pieces": [p.to_json() for p in self.pieces]}
 
@@ -230,6 +231,7 @@ class PatternSet:
         ps.grade_table = d.get("grade_table", "")
         ps.warnings = d.get("warnings", [])
         ps.meta = d.get("meta", {})
+        ps.encoding = d.get("encoding")
         if d.get("rules"):
             ps.rules = {k: {s: tuple(v) for s, v in r.items()} for k, r in d["rules"].items()}
         ps.pieces = [Piece.from_json(x) for x in d["pieces"]]

@@ -59,7 +59,7 @@ def seam_table(result, unit):
 
 def issue_table(issues):
     head = ["Level", "Piece", "Size", "Message"]
-    order = {"FAIL": 0, "ERR": 0, "WARN": 1, "INFO": 2}
+    order = {"FAIL": 0, "ERR": 0, "WARN": 1, "FIXED": 2, "INFO": 3}
     rows = [[i["level"], i.get("piece", i.get("code", "")), i.get("size", ""), i["msg"]]
             for i in sorted(issues, key=lambda i: order.get(i["level"], 3))]
     return head, rows
@@ -114,7 +114,7 @@ def summary_counts(result, issues):
     return c, g, s, i
 
 
-def markdown(ps, result, issues, spec, unit, title="Pattern check"):
+def markdown(ps, result, issues, spec, unit, title="Pattern check", extra_md=""):
     c, g, s, i = summary_counts(result, issues)
     verdict = "PASS" if (c["FAIL"] + c["ERR"] + s["FAIL"] + s["ERR"] + i["FAIL"] + g["FAIL"]) == 0 else "NOT READY"
     L = ["# %s: %s" % (title, ps.style or ps.meta.get("file", "")), "",
@@ -153,8 +153,10 @@ def markdown(ps, result, issues, spec, unit, title="Pattern check"):
             L += ["## Seam walking", "", md_table(*seam_table(result, unit)), ""]
         if result["notes"] or result["errors"]:
             L += ["## Notes", ""] + ["- %s" % n for n in result["notes"]] + ["- !! %s" % e for e in result["errors"]] + [""]
+    if extra_md:
+        L += [extra_md]
     if issues:
-        L += ["## Issues: pieces, spec, nest", "", "FAIL must be fixed before production; WARN to check; INFO for the record.", "",
+        L += ["## Issues: pieces, spec, nest", "", "FAIL must be fixed before production; WARN to check; FIXED = cleaned automatically; INFO for the record.", "",
               md_table(*issue_table(issues)), ""]
     return "\n".join(L) + "\n"
 

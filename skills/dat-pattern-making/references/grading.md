@@ -139,7 +139,8 @@ A = 1/2 ngực, B = dài áo, C = rộng vai, D = rộng cổ, E = hạ cổ tr�
 2. **Grading increments**: bước nhảy rập = bước nhảy spec × co rút.
 3. **Đi đường may mọi size**: sườn, vai, giàng, đáy, cổ/tra cổ, đầu tay/vòng nách (cử động hợp lý và đều).
 4. **Nest**: các size không cắt nhau bất thường (đường viền giao nhau chỉ hợp lý ở chỗ có POM không nhảy); bước nhảy đều; không có điểm "đi lùi".
-5. **Điểm góc chưa có quy tắc**: `grade_report.json` → `unruled_turns`. Nên cho mọi điểm góc một rule, kể cả `0, 0`.
+5. **Điểm góc chưa có quy tắc**: báo FAIL (và `grade_report.json` → `unruled_turns`). Cho mọi điểm góc một rule, kể cả `0, 0`.
+7. **Hiệu chỉnh tự động**: mục "Automatic correction". Size gốc phải dời điểm nghĩa là rập gốc lệch thông số; mọi size phải dời giống nhau nghĩa là cùng nguyên nhân đó. Một size dời khác hẳn các size còn lại thì xem lại bước nhảy của size đó trong spec (size break, lỗi gõ). Chi tiết: `auto-correction.md`.
 6. **Đường cong**: nội suy tỷ lệ giữ dáng đường cong của size gốc. Với size rất xa size gốc (3XL từ M), xem lại vòng nách, cổ, đáy trên SVG; nếu cần, đặt thêm điểm có rule ở giữa đường cong (biến điểm cong thành điểm nhảy).
 
 ## 10. Tham khảo bước nhảy thông dụng (chỉ để đối chiếu)

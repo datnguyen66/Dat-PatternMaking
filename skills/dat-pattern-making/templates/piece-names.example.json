@@ -1,0 +1,8 @@
+{
+  "_note": "Bổ sung tên chi tiết cho --name-map. Khoá: tên gốc (tiếng Trung, có thể nhiều chữ). Giá trị: tiếng Việt có dấu hoặc không; engine tự bỏ dấu, viết hoa, viết liền. Từ điển này cộng thêm vào từ điển có sẵn và được ưu tiên hơn.",
+  "领座": "Chân cổ",
+  "后育克": "Cầu vai sau",
+  "前门襟": "Nẹp khuy",
+  "袖衩条": "Thép tay",
+  "奇怪片": "Chi tiết phụ"
+}

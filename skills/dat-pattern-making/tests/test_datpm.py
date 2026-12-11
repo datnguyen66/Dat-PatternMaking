@@ -19,6 +19,9 @@ import geom  # noqa: E402
 import grade  # noqa: E402
 import make_example  # noqa: E402
 import measure  # noqa: E402
+import names  # noqa: E402
+import repair  # noqa: E402
+import solve  # noqa: E402
 import spec as specmod  # noqa: E402
 from model import PatternSet  # noqa: E402
 
@@ -257,6 +260,154 @@ def test_adjust_fixes_error():
     assert a["status"] == "OK", a
     # other sizes untouched
     assert out.get("FRONT", "M").boundary == ps.get("FRONT", "M").boundary
+
+
+def _bad_base():
+    """Base size M with heavy faults: wrong chest, length, shoulder, side seam, sleeve cap, plus a
+    spike and a doubled point (the vertex numbers of FRONT shift by 2, as in a real customer file)."""
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    f, b, sl = ps.get("FRONT", "M"), ps.get("BACK", "M"), ps.get("SLEEVE", "M")
+    grade.move_vertices(f, "grain", {2: (8.0, 3.0), 13: (0, -5.0)})
+    grade.move_vertices(b, "grain", {1: (0, -6.0), 12: (4.0, 2.0)})
+    grade.move_vertices(sl, "grain", {12: (0, 7.0)})
+    bd = f.boundary
+    f.boundary = bd[:6] + [(bd[5][0] + 2.0, bd[5][1] + 3.0), bd[5]] + bd[6:]
+    f.turn = {k if k < 6 else k + 2 for k in f.turn}
+    path = os.path.join(TMP, "bad_base_M.dxf")
+    dxfio.write_pattern(ps, path)
+    pm = load("pom_map.json")
+    for nm in ("SP", "SNP", "CF_NECK"):
+        pm["points"]["FRONT"][nm]["vertex"] += 2
+    mp = os.path.join(TMP, "bad_map.json")
+    with open(mp, "w", encoding="utf-8") as fh:
+        json.dump(pm, fh)
+    return path, mp
+
+
+def test_repair_spike_and_remap():
+    path, mp = _bad_base()
+    ps = dxfio.read_pattern(path)
+    assert len(ps.get("FRONT", "M").boundary) == 26
+    fixed, maps, rows = repair.repair_set(ps)
+    assert len(fixed.get("FRONT", "M").boundary) == 24
+    assert any(r["level"] == "FIXED" for r in rows)
+    assert not any(r["level"] == "FAIL" for r in rows), rows
+    pm, notes = repair.remap_map(measure.load_map(mp), maps, ps, "M")
+    assert pm["points"]["FRONT"]["SNP"]["vertex"] == load("pom_map.json")["points"]["FRONT"]["SNP"]["vertex"]
+
+
+def test_grade_bad_base_is_fitted_to_spec():
+    path, mp = _bad_base()
+    out = os.path.join(TMP, "gbad")
+    args = ["grade", path, "--rules", os.path.join(EX, "grade_rules.json"), "--spec", os.path.join(EX, "spec.csv"),
+            "--map", mp, "--out"]
+    # increments only: the faults of the base go to every size
+    assert datpm.main(args + [out + "0", "--no-fit"]) == 1
+    # clean + grade + fit: every POM and every seam of every size meets the spec
+    assert datpm.main(args + [out]) == 0
+    g = dxfio.read_pattern(os.path.join(out, "graded_nest.dxf"))
+    pm = measure.load_map(os.path.join(EX, "pom_map.json"))
+    res = measure.run(g, pm, specmod.load(os.path.join(EX, "spec.csv")))
+    assert all(r["status"] == "OK" for r in res["rows"]), [r for r in res["rows"] if r["status"] != "OK"]
+    assert all(r["status"] == "OK" for r in res["seams"])
+    assert max(abs(r["diff_mm"]) for r in res["rows"]) < 0.6
+    # base + RUL written after the fit rebuild the same sizes
+    b = dxfio.read_pattern(os.path.join(out, "base_with_rules.dxf"))
+    info = dxfio.read_rul(os.path.join(out, "base_with_rules.rul"))
+    e = grade.expand_rul(b, info["rules_mm"], info["sizes"], info["sample"])
+    for p in e.pieces:
+        q = g.get(p.name, p.size)
+        assert max(geom.dist(x, y) for x, y in zip(p.boundary, q.boundary)) < 0.05
+
+
+def test_fix_finds_the_faulty_piece():
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
+    grade.move_vertices(ps.get("SLEEVE", "L"), "grain", {12: (0, 5.0)})
+    grade.move_vertices(ps.get("BACK", "S"), "grain", {1: (0, -7.0)})
+    sp = specmod.load(os.path.join(EX, "spec.csv"))
+    pm = load("pom_map.json")
+    out, infos = solve.fit(ps, pm, sp, ps.sizes, None, {"goal": 0.25})
+    res = measure.run(out, pm, sp)
+    assert all(r["status"] == "OK" for r in res["rows"]) and all(r["status"] == "OK" for r in res["seams"])
+    mv = {(i["size"], m["piece"], m["point"], m["axis"]): m["mm"] for i in infos for m in i["moves"]}
+    assert abs(mv[("L", "FRONT", "UA", "x")] + 6.0) < 1.0      # the front carries the chest error
+    assert abs(mv.get(("L", "BACK", "UA", "x"), 0.0)) < 1.0     # the back, which was right, stays
+    assert abs(mv[("L", "SLEEVE", "CAP_TOP", "y")] + 5.0) < 1.0
+    assert abs(mv[("S", "BACK", "SIDE_HEM", "y")] - 7.0) < 1.0
+    # sizes already right are not touched
+    assert out.get("FRONT", "M").boundary == ps.get("FRONT", "M").boundary
+    assert out.get("FRONT", "XL").boundary == ps.get("FRONT", "XL").boundary
+
+
+def test_fit_reports_what_it_cannot_reach():
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
+    sp = specmod.load(os.path.join(EX, "spec.csv"))
+    pm = load("pom_map.json")
+    pm["fit"] = {"move": {"SLEEVE": {"CAP_TOP": "y"}}}   # nothing that changes the chest may move
+    out, infos = solve.fit(ps, pm, sp, ["L"], None)
+    assert infos[0]["status"] == "PARTIAL" and any("A" in t for t in infos[0]["unreachable"])
+
+
+def test_chinese_piece_names_gbk():
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    for p, n in zip(ps.pieces, ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]):
+        p.name = n
+    ps.encoding = "gbk"
+    path = os.path.join(TMP, "gbk.dxf")
+    dxfio.write_pattern(ps, path)
+    raw = open(path, "rb").read()
+    assert b"ANSI_936" in raw and "\u524d\u7247".encode("gbk") in raw
+    for variant in (raw, raw.replace(b"ANSI_936", b"ANSI_1252"), raw.replace(b"$DWGCODEPAGE", b"$XDWGCODEPAGE")):
+        with open(path, "wb") as fh:
+            fh.write(variant)
+        q = dxfio.read_pattern(path)
+        assert q.piece_names() == ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"], (q.piece_names(), q.meta["encoding_how"])
+    # unknown target code page: names kept with \\U+XXXX escapes
+    q.encoding = None
+    dxfio.write_pattern(q, path)
+    assert dxfio.read_pattern(path).piece_names() == ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]
+
+
+def test_vietnamese_piece_names():
+    V = lambda n: names.vietnamese_name(n)[0]
+    assert V("\u524d\u7247") == "THANTRUOC"                     # 前片
+    assert V("\u540e\u7247") == "THANSAU"                       # 后片
+    assert V("\u8896\u5b50") == "TAY"                           # 袖子
+    assert V("\u5de6\u524d\u7247") == "THANTRUOCTRAI"          # 左前片
+    assert V("\u9886\u5ea7") == "CHANCO"                        # 领座
+    assert V("\u00c7\u00b0\u00c6\u00ac") == "THANTRUOC"       # 'Ç°Æ¬' = 前片 read with the wrong code page
+    assert V("Th\u00e2n Tr\u01b0\u1edbc") == "THANTRUOC"       # 'Thân Trước'
+    assert V("\u0110\u00e1p t\u00fai") == "DAPTUI"             # 'Đáp túi' is not garbled text
+    assert V("FRONT") == "FRONT"
+    assert names.vietnamese_name("\u5947\u602a")[1]             # unknown word: a note asks for a --name-map
+    assert V("\u5947\u602a") == "" and names.translate("\u5947\u602a", {"\u5947\u602a": "Chi ti\u1ebft ph\u1ee5"})[0] == "CHITIETPHU"
+    # through the command line: Chinese names in a GBK file (header wrongly says ANSI_1252)
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    for p, n in zip(ps.pieces, ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]):
+        p.name = n
+    ps.encoding = "gbk"
+    path = os.path.join(TMP, "cn.dxf")
+    dxfio.write_pattern(ps, path)
+    raw = open(path, "rb").read().replace(b"ANSI_936", b"ANSI_1252")
+    with open(path, "wb") as fh:
+        fh.write(raw)
+    class A:
+        pass
+    a = A()
+    q = datpm.load_pattern(path, a)
+    assert q.piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
+    # a POM map written with the Chinese names still finds the pieces
+    pm = load("pom_map.json")
+    pm["points"]["\u524d\u7247"] = pm["points"].pop("FRONT")
+    R = measure.Resolver(q, pm)
+    assert R.piece_name("\u524d\u7247") == "THANTRUOC"
+    out = os.path.join(TMP, "cn_out.dxf")
+    dxfio.write_pattern(q, out)
+    assert dxfio.read_pattern(out).piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
+    a.keep_names = True
+    assert datpm.load_pattern(path, a).piece_names() == ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]
 
 
 if __name__ == "__main__":

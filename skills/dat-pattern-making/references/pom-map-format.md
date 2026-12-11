@@ -116,6 +116,14 @@ Tham số chung: `factor` (mặc định 1), `minus` (đơn vị map, trừ trư
 - Kiểm tra: `a − b − ease` trong khoảng ±`tol`. `ease` là một số hoặc giá trị theo size.
 - `notches` (mặc định true): so số bấm và khoảng cách từ đầu đường may tới từng bấm trên hai cạnh; `notch_ease` là phần cử động dự kiến dồn trước mỗi bấm. Với cạnh ghép nhiều đoạn (`terms`), không so bấm: đặt `"notches": false`.
 
+## Hiệu chỉnh tự động (`fit`, tuỳ chọn)
+
+```json
+"fit": {"move": {"FRONT": {"UA": "xy"}}, "lock": {"BACK": {"UA": "x"}}, "weight": {"BACK": {"SP": 10}}}
+```
+
+Chọn điểm nào được `fix`/`grade` dời, khoá trục, hoặc tăng độ cứng. Trong một POM hoặc seam, `"fit": false` để không dùng nó làm mục tiêu. Chi tiết: `auto-correction.md`.
+
 ## File sửa điểm (`adjust --moves`)
 
 ```json

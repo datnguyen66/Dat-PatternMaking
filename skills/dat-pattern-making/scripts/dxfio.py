@@ -44,16 +44,80 @@ KEYS = {
 
 
 # ---------------------------------------------------------------- tokenizer
-def read_pairs(path):
+CODEPAGES = {"ANSI_936": "gbk", "ANSI_950": "big5", "ANSI_932": "cp932", "ANSI_949": "cp949",
+             "ANSI_874": "cp874", "ANSI_1250": "cp1250", "ANSI_1251": "cp1251", "ANSI_1252": "cp1252",
+             "ANSI_1253": "cp1253", "ANSI_1254": "cp1254", "ANSI_1255": "cp1255", "ANSI_1256": "cp1256",
+             "ANSI_1257": "cp1257", "ANSI_1258": "cp1258", "UTF8": "utf-8", "UTF-8": "utf-8"}
+CODEPAGE_OF = {"gbk": "ANSI_936", "gb2312": "ANSI_936", "gb18030": "ANSI_936", "big5": "ANSI_950",
+               "cp932": "ANSI_932", "shift_jis": "ANSI_932", "cp949": "ANSI_949", "cp874": "ANSI_874",
+               "cp1250": "ANSI_1250", "cp1251": "ANSI_1251", "cp1252": "ANSI_1252", "cp1258": "ANSI_1258",
+               "ascii": "ANSI_1252", "latin-1": "ANSI_1252"}
+LAST_ENCODING = {"encoding": None, "how": ""}
+
+
+def _cjk_share(text):
+    hi = [ch for ch in text if ord(ch) > 127]
+    if not hi:
+        return 0.0
+    cjk = sum(1 for ch in hi if 0x3000 <= ord(ch) <= 0x9FFF or 0xAC00 <= ord(ch) <= 0xD7AF or 0xFF00 <= ord(ch) <= 0xFFEF)
+    return cjk / len(hi)
+
+
+def detect_encoding(raw, forced=None):
+    """Text encoding of a DXF: forced, else $DWGCODEPAGE, else UTF-8, else Chinese/Japanese/Korean
+    ANSI code pages when the non-ASCII text reads as CJK (Optitex/ET/Richpeace files made on a
+    Chinese Windows), else cp1258 / cp1252. Returns (encoding, how)."""
+    if forced:
+        return forced, "given (--encoding)"
+    m = re.search(rb"\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*([A-Za-z0-9_\-]+)", raw[:20000])
+    if m:
+        cp = m.group(1).decode("ascii", "ignore").upper()
+        if cp in CODEPAGES:
+            enc = CODEPAGES[cp]
+            runs = re.findall(rb"[\x80-\xff]+", raw)
+            if enc in ("cp1252", "cp1258") and runs and all(len(r) % 2 == 0 for r in runs):
+                # many Asian CAD exports write ANSI_1252 in the header but store GBK text
+                for alt in ("gbk", "big5", "cp932", "cp949"):
+                    try:
+                        t = raw.decode(alt)
+                    except UnicodeDecodeError:
+                        continue
+                    if _cjk_share(t) > 0.9:
+                        return alt, "header says %s but the text reads as %s" % (cp, alt)
+            return enc, "$DWGCODEPAGE %s" % cp
+    try:
+        raw.decode("utf-8")
+        return "utf-8", "UTF-8"
+    except UnicodeDecodeError:
+        pass
+    runs = re.findall(rb"[\x80-\xff]+", raw)
+    for alt in ("gbk", "big5", "cp932", "cp949"):
+        if not runs or any(len(r) % 2 for r in runs):
+            break
+        try:
+            t = raw.decode(alt)
+        except UnicodeDecodeError:
+            continue
+        if _cjk_share(t) > 0.9:
+            return alt, "text reads as %s (no code page in the header)" % alt
+    for alt in ("cp1258", "cp1252"):
+        try:
+            raw.decode(alt)
+            return alt, "fallback %s" % alt
+        except UnicodeDecodeError:
+            continue
+    return "latin-1", "fallback latin-1"
+
+
+def read_pairs(path, encoding=None):
     raw = open(path, "rb").read()
     if raw.startswith(b"AutoCAD Binary DXF"):
         raise ValueError("binary DXF is not supported: export ASCII DXF from the CAD system")
-    for enc in ("utf-8", "cp1258", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
+    enc, how = detect_encoding(raw, encoding)
+    LAST_ENCODING["encoding"], LAST_ENCODING["how"] = enc, how
+    text = raw.decode(enc, errors="replace")
+    # AutoCAD unicode escapes \U+4E00
+    text = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda mm: chr(int(mm.group(1), 16)), text)
     lines = text.splitlines()
     pairs = []
     i = 0
@@ -509,8 +573,8 @@ def detect_units(header, style_info, pieces, forced=None):
     return "mm", "default"
 
 
-def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None):
-    pairs = read_pairs(path)
+def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None, encoding=None):
+    pairs = read_pairs(path, encoding)
     header, blocks, entities, layer_table = parse_structure(pairs)
     warnings = []
     pieces = []
@@ -592,7 +656,9 @@ def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None):
     ps.source_unit = unit
     ps.units_note = note
     ps.meta = {"file": str(path), "layers": sorted(set(layer_table)), "header_insunits": header.get("$INSUNITS"),
-               "acadver": header.get("$ACADVER"), "tolerance_file_units": tol, "style_info": style_info}
+               "acadver": header.get("$ACADVER"), "tolerance_file_units": tol, "style_info": style_info,
+               "encoding": LAST_ENCODING["encoding"], "encoding_how": LAST_ENCODING["how"]}
+    ps.encoding = LAST_ENCODING["encoding"]
     ps.warnings = warnings
     ps.order_sizes(size_list)
     # duplicate name/size
@@ -745,8 +811,31 @@ def write_rul(path, sizes, sample, rules_mm, unit="mm", table="DATPM"):
 
 
 # ---------------------------------------------------------------- writer
+def _dxf_text_encoding(enc):
+    """Encoding used to write: the source code page if known, else ASCII (+ \\U+XXXX escapes)."""
+    if not enc or enc in ("utf-8", "latin-1"):
+        return "ascii"
+    try:
+        "a".encode(enc)
+        return enc
+    except LookupError:
+        return "ascii"
+
+
+def _escape_unencodable(err):
+    if isinstance(err, UnicodeEncodeError):
+        s = err.object[err.start:err.end]
+        return ("".join("\\U+%04X" % ord(ch) for ch in s), err.end)
+    raise err
+
+
+import codecs  # noqa: E402
+codecs.register_error("dxf_unicode", _escape_unencodable)
+
+
 class DxfWriter:
-    def __init__(self, unit="mm"):
+    def __init__(self, unit="mm", encoding=None):
+        self.encoding = _dxf_text_encoding(encoding)
         self.unit = unit
         self.k = 1.0 / UNIT_MM[unit]
         self.blocks = []
@@ -845,6 +934,7 @@ class DxfWriter:
         out += self.pair(9, "$ACADVER") + self.pair(1, "AC1009")
         out += self.pair(9, "$INSUNITS") + self.pair(70, {"mm": "4", "cm": "5", "in": "1"}[self.unit])
         out += self.pair(9, "$MEASUREMENT") + self.pair(70, "0" if self.unit == "in" else "1")
+        out += self.pair(9, "$DWGCODEPAGE") + self.pair(3, CODEPAGE_OF.get(self.encoding, "ANSI_1252"))
         out += self.pair(0, "ENDSEC")
         layers = ["1", "2", "3", "4", "6", "7", "8", "11", "13", "14", "15", "80", "81", "82", "83"]
         out += self.pair(0, "SECTION") + self.pair(2, "TABLES")
@@ -864,7 +954,7 @@ class DxfWriter:
         out += self.pair(0, "SECTION") + self.pair(2, "ENTITIES")
         out += "".join(self.entities) + "".join(self.inserts)
         out += self.pair(0, "ENDSEC") + self.pair(0, "EOF")
-        with open(path, "w", encoding="ascii", errors="replace", newline="\r\n") as f:
+        with open(path, "w", encoding=self.encoding, errors="dxf_unicode", newline="\r\n") as f:
             f.write(out)
 
 
@@ -879,12 +969,12 @@ def block_name(piece, size, used):
     return name
 
 
-def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None, gap=50.0):
+def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None, gap=50.0, encoding=None):
     """Write pieces as an AAMA-style DXF: one block per piece and size, laid out in rows.
 
     with_grade adds '# rule' texts at grade points (use with write_rul for base size + rule table).
     """
-    w = DxfWriter(unit)
+    w = DxfWriter(unit, encoding or getattr(ps, "encoding", None))
     sizes = sizes or ps.sizes or sort_sizes(list({p.size for p in ps.pieces}))
     w.add_text((0, -40), "Style Name: %s" % (style or ps.style or "STYLE"))
     w.add_text((0, -50), "Sample Size: %s" % (ps.sample_size or (sizes[len(sizes) // 2] if sizes else "")))

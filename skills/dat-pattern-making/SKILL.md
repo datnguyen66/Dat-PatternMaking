@@ -22,6 +22,7 @@ Trả lời người dùng bằng ngôn ngữ họ dùng (thường là tiếng 
 7. **Co rút (shrinkage) và dung sai.** Rập sản xuất thường đã cộng co rút vải: hỏi % co dọc (warp) và co ngang (weft) nếu khách có giặt/wash. Dung sai của khách là cho áo thành phẩm; rập phải chặt hơn nhiều (mặc định ±0,2–0,3 cm).
 8. **Không báo "đạt" khi báo cáo còn FAIL/ERR.** Kết luận lấy từ dòng `Verdict` của báo cáo. Mỗi FAIL phải đi kèm nguyên nhân và đề xuất sửa cụ thể: điểm nào, size nào, dời bao nhiêu, theo hướng nào.
 9. **Nhảy size xong luôn kiểm tra lại**: đo lại POM ở mọi size, đi đường may ở mọi size, kiểm tra bộ nhảy (nest). Một bộ rập nhảy size chưa đo lại thì chưa được giao.
+10. **Không tin rập gốc.** Rập của khách thường có lỗi: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch khỏi đường cắt, và nhất là **size gốc không đúng thông số**. Nếu chỉ cộng bước nhảy vào size gốc sai thì mọi size đều sai theo. Vì vậy `grade` mặc định **làm sạch rập gốc rồi hiệu chỉnh từng size về đúng thông số** (sửa tự động, xem `references/auto-correction.md`). Với bộ rập đã nhảy sẵn mà sai, dùng `fix`. Luôn đọc bảng "Automatic correction" và trình bày cho người dùng **điểm nào đã dời, size nào, bao nhiêu**. Dòng `cannot be reached` hoặc FAIL của bước làm sạch phải sửa trong CAD hoặc sửa map; không được bỏ qua.
 
 ## Quy trình làm việc
 
@@ -34,11 +35,12 @@ Chi tiết từng bước: `references/workflow.md`. Tóm tắt:
 | 3. Đánh số điểm | `datpm.py points rap.dxf --piece FRONT --out out/points` | danh sách điểm (idx, TURN/curve, toạ độ theo canh sợi), SVG đánh số |
 | 4. Viết map đo POM | tạo `pom_map.json` (mẫu: `templates/`) | mỗi POM = công thức đo trên mảnh rập |
 | 5. Kiểm tra | `datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json --nest --out out/check` | `report.md`, `report.xlsx`, `nest_*.svg` |
-| 6. Sửa (nếu cần) | `datpm.py adjust rap.dxf --map pom_map.json --moves sua.json --spec ... --out out/fix` | rập đã sửa + báo cáo lại |
-| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
+| 6. Sửa (nếu cần) | tự động: `datpm.py fix rap.dxf --spec ... --map ... --out out/fix`; bằng tay: `datpm.py adjust rap.dxf --map ... --moves sua.json --spec ... --out out/fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo lại |
+| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | làm sạch size gốc, nhảy size, hiệu chỉnh từng size về thông số; `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo |
 | 8. Giao sản xuất | checklist `references/production-checklist.md` | DXF đúng định dạng nhà máy dùng + báo cáo Excel |
 
 Các lệnh khác:
+- `datpm.py repair rap.dxf [--map pom_map.json]`: chỉ làm sạch (điểm trùng, gai, vòng tự cắt nhỏ, bấm lệch, bấm trùng) và ghi `repaired.dxf`, `repair_log.csv`. Có `--map` thì ghi thêm map đã đánh số lại điểm.
 - `datpm.py expand base.dxf --rul file.rul`: dựng mọi size từ size gốc + bảng RUL (khi khách gửi kiểu này).
 - `datpm.py rules graded.dxf`: rút quy tắc nhảy từ một bộ đã nhảy, và kiểm tra độ đều của bước nhảy.
 - `datpm.py export pieces.json --format dxf|svg`: ghi lại DXF hoặc SVG.
@@ -86,7 +88,10 @@ Nguyên tắc, cách phân bổ bước nhảy cho thân, tay, cổ, quần, vá
 - Quy tắc viết **theo từng bước nhảy** (giữa hai size liền nhau) bằng biểu thức của các mã POM trong bảng thông số. Ví dụ, điểm nách sườn thân trước: `{"dx": "A/2", "dy": "B - AD"}`, trong đó A là bước nhảy 1/2 ngực, B là bước nhảy dài áo, AD là bước nhảy hạ nách khai báo trong `vars`. Bước nhảy không đều (size break) được tính tự động theo bảng thông số.
 - Đặt quy tắc cho **mọi điểm góc (turn point)**. Điểm cong ở giữa được dời tỷ lệ theo chiều dài đường cong. Điểm không đổi vẫn phải khai báo `0, 0`.
 - Hệ trục theo canh sợi. Chọn điểm gốc (zero point) giữ đứng yên, ví dụ giữa trước tại lai hoặc ngực, và giữ nhất quán.
-- Kết quả gồm `graded_nest.dxf` (mỗi size một block) và `base_with_rules.dxf` + `base_with_rules.rul` (size gốc + bảng quy tắc ASTM). Hỏi nhà máy hoặc khách dùng hệ CAD nào để giao đúng kiểu. Nhảy xong phải đọc báo cáo kiểm tra tự động đi kèm.
+- Điểm góc không có quy tắc là **FAIL** trong báo cáo, vì hình dạng góc đó không được kiểm soát.
+- `grade` chạy 4 bước: (1) làm sạch size gốc và đánh số lại điểm trong map; (2) cộng bước nhảy theo quy tắc; (3) **hiệu chỉnh**: với mỗi size, dời các điểm có quy tắc, chỉ theo trục mà quy tắc nhảy (điểm `dx: 0` như giữa trước gập vải không bao giờ bị dời ngang), cho đến khi mọi POM bằng thông số và mọi đường may khớp; (4) đo lại toàn bộ. Thêm `--no-fit` nếu chỉ muốn cộng bước nhảy (để so sánh), `--no-repair` nếu không muốn làm sạch.
+- Kết quả gồm `graded_nest.dxf` (mỗi size một block) và `base_with_rules.dxf` + `base_with_rules.rul` (size gốc đã hiệu chỉnh + bảng quy tắc ASTM đọc lại từ hình đã hiệu chỉnh, dựng lại khớp từng điểm). Hỏi nhà máy hoặc khách dùng hệ CAD nào để giao đúng kiểu. Nhảy xong phải đọc báo cáo kiểm tra tự động đi kèm.
+- Khi chỉ có một size gốc, máy không phân biệt được lỗi thuộc mảnh nào nếu POM đo trên nhiều mảnh (ví dụ 1/2 ngực = thân trước + thân sau). Khi đó phần sửa được chia giữa các mảnh. Đọc bảng điểm đã dời; nếu biết mảnh nào sai, khoá hoặc tăng độ cứng các điểm còn lại bằng khối `fit` trong map rồi chạy lại.
 
 ## Định dạng file
 
@@ -94,12 +99,14 @@ Nguyên tắc, cách phân bổ bước nhảy cho thân, tay, cổ, quần, vá
 - Bảng thông số (đọc Excel/CSV, phân số inch, nửa/cả vòng, dung sai): `references/spec-sheet.md`.
 - Dung sai, co rút, đường may: `references/tolerances-shrinkage.md`.
 - Đi đường may và cử động tham khảo: `references/seam-walking.md`.
+- Làm sạch rập và hiệu chỉnh tự động (cách hoạt động, khối `fit` trong map, đọc bảng điểm đã dời, giới hạn): `references/auto-correction.md`.
 - Sự cố thường gặp: `references/troubleshooting.md`. Thuật ngữ Việt–Anh: `references/glossary.md`.
 
 Ví dụ hoàn chỉnh (áo thun 4 size, có DXF, thông số, map và quy tắc nhảy): `examples/basic-tee/`.
 
 ## Giới hạn
 
+- **Tên chi tiết được đổi sang tiếng Việt không dấu, viết hoa, viết liền** ngay khi đọc file: 前片 → `THANTRUOC`, 后片 → `THANSAU`, 袖子 → `TAY`, 左前片 → `THANTRUOCTRAI`, `Thân Trước` → `THANTRUOC`. Tên bị lỗi bảng mã (`Ç°Æ¬`) được giải mã lại trước khi dịch. Bảng mã GBK/Big5/Shift-JIS/CP949 được nhận ra kể cả khi header ghi sai `ANSI_1252`. Tên tiếng Anh (FRONT) giữ nguyên. Lệnh in ra bảng đổi tên; dùng tên mới khi viết map (map viết bằng tên gốc tiếng Trung vẫn chạy). Chữ không có trong từ điển được báo `no Vietnamese for …`: thêm vào file `--name-map` (mẫu `templates/piece-names.example.json`) và báo người dùng. `--keep-names` để giữ tên gốc, `--encoding gbk` nếu tên vẫn sai.
 - Chỉ đọc DXF dạng ASCII. DXF nhị phân, file gốc của CAD (.MDL, .PDS, .ZPRJ, .VET…) và PDF phải được xuất sang DXF AAMA/ASTM từ phần mềm gốc trước.
 - Spline có trọng số (NURBS hữu tỷ) được xấp xỉ như spline thường. Sai số đo của đường cong nhỏ hơn 0,1 mm với file thông thường.
 - Đường may tự sinh bằng offset (khi DXF không có layer 14) chỉ đúng khi đường may đều trên cạnh đó.

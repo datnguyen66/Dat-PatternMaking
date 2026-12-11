@@ -94,7 +94,15 @@ Mỗi POM FAIL/WARN được xử lý như sau:
 3. Lệch chỉ ở một size → lỗi nhập riêng size đó, hoặc size break khác với spec.
 4. Lệch nằm trong co rút: kiểm tra `shrinkage` và `dir`.
 
-Đề xuất sửa bằng điểm cụ thể. Ví dụ: "Size L, 1/2 ngực đo 54,6 cm, thông số 54 cm, lệch +0,6. Dời điểm nách sườn thân trước và thân sau vào trong mỗi bên 0,15 cm (vì 1/2 ngực = trước + sau, mỗi mảnh là 1/2 thân, nên 0,6 / 4 = 0,15 cho mỗi điểm nếu chia đều)". Nếu người dùng đồng ý:
+**Sửa tự động** (nên dùng trước): máy tự dời các điểm của size lỗi cho đến khi mọi POM đúng thông số và mọi đường may khớp. Size đúng giữ nguyên. Mảnh nhảy giật so với các size bên cạnh là mảnh bị sửa. Xem `auto-correction.md`.
+
+```bash
+python scripts/datpm.py fix rap.dxf --map pom_map.json --spec thongso.xlsx --out out/fix
+```
+
+Trình bày bảng "điểm đã dời" cho người dùng như một danh sách sửa rập. Nếu có dòng `cannot be reached` thì xem lại map hoặc khối `fit`.
+
+**Sửa bằng tay**: đề xuất sửa bằng điểm cụ thể. Ví dụ: "Size L, 1/2 ngực đo 54,6 cm, thông số 54 cm, lệch +0,6. Dời điểm nách sườn thân trước và thân sau vào trong mỗi bên 0,15 cm (vì 1/2 ngực = trước + sau, mỗi mảnh là 1/2 thân, nên 0,6 / 4 = 0,15 cho mỗi điểm nếu chia đều)". Nếu người dùng đồng ý:
 
 ```bash
 python scripts/datpm.py adjust rap.dxf --map pom_map.json --moves sua.json --spec thongso.xlsx --out out/fix
@@ -110,7 +118,9 @@ Theo `grading.md`. Viết `grade.json`, rồi:
 python scripts/datpm.py grade rap_M.dxf --rules grade.json --spec thongso.xlsx --map pom_map.json --out out/grade
 ```
 
-Lệnh tự kiểm tra lại toàn bộ bộ đã nhảy (POM, bước nhảy, đường may, nest). Lặp lại sửa rule → nhảy lại cho đến khi PASS.
+Lệnh chạy 4 bước: làm sạch size gốc (điểm trùng, gai, vòng tự cắt, bấm lệch; map được đánh số lại) → cộng bước nhảy → **hiệu chỉnh từng size về đúng thông số và đường may** (chỉ dời điểm có quy tắc, theo trục nó nhảy) → đo lại toàn bộ (POM, bước nhảy, đường may, nest). Nhờ vậy size gốc lệch thông số không còn kéo theo mọi size.
+
+Đọc mục "Automatic correction": nếu size gốc phải dời nhiều điểm, báo người dùng rằng **rập gốc của khách sai thông số**, kèm bảng điểm đã dời ở size gốc. Đây cũng là thông tin cần gửi lại khách. Muốn xem kết quả chỉ cộng bước nhảy thì thêm `--no-fit`.
 
 ## 8. Giao cho sản xuất
 

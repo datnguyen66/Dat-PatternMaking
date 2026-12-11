@@ -228,6 +228,7 @@ def apply(ps, grules, pmap=None, spec=None, sizes=None, base=None):
     R = measure.Resolver(base_ps, pm)
     out = PatternSet()
     out.style = ps.style
+    out.encoding = getattr(ps, "encoding", None)
     out.sample_size = base
     out.sizes = list(sizes)
     out.grade_table = grules.get("name", "DATPM")
@@ -416,6 +417,7 @@ def expand_rul(ps, rules_mm, sizes, base=None):
     """
     out = PatternSet()
     out.style = ps.style
+    out.encoding = getattr(ps, "encoding", None)
     base = base or ps.sample_size or ps.sizes[0]
     out.sample_size = base
     out.sizes = list(sizes)
@@ -472,6 +474,7 @@ def adjust(ps, adj, pmap):
     pm["frame"] = adj.get("frame", pmap.get("frame", "grain"))
     out = PatternSet.from_json(ps.to_json())
     out.meta = dict(ps.meta)
+    out.encoding = getattr(ps, "encoding", None)
     out.source_unit, out.units_note = ps.source_unit, ps.units_note
     R = measure.Resolver(out, pm)
     log = []
@@ -489,25 +492,35 @@ def adjust(ps, adj, pmap):
     for (name, s), moves in todo.items():
         p = out.get(name, s)
         frame = pm["frame"] if p.grain else "dxf"
-        fpts = p.framed_boundary(frame)
-        anchors = {} if adj.get("keep_turns", True) is False else {k: (0.0, 0.0) for k in p.turn}
-        anchors.update(moves)
-        dl = interpolate_deltas(fpts, anchors)
-        ang = p.grain_angle() if frame == "grain" else 0.0
-        to_file = lambda d: geom.rotate(d, -ang)
-        old = list(p.boundary)
-        p.boundary = [geom.add(q, to_file(d)) for q, d in zip(old, dl)]
-        new_sew = []
-        for line, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)):
-            fl = [p.to_frame(q, frame) for q in line]
-            if cl and len(fl) >= 3:
-                sd = sew_line_deltas(fpts, anchors, fl)
-                new_sew.append([geom.add(q, to_file(d)) for q, d in zip(line, sd)])
-            else:
-                new_sew.append([geom.add(q, to_file(delta_at_s(fpts, dl, geom.project(fpts, fq)[0]))) for q, fq in zip(line, fl)])
-        p.sew = new_sew
-        for n in p.notches:
-            fq = p.to_frame(n["pt"], frame)
-            n["pt"] = geom.add(n["pt"], to_file(delta_at_s(fpts, dl, geom.project(fpts, fq)[0])))
-        p.recompute_notch_params()
+        move_vertices(p, frame, moves, adj.get("keep_turns", True) is not False)
     return out, log
+
+
+def move_vertices(p, frame, moves, keep_turns=True):
+    """Move outline vertices of a piece in place: moves = {vertex: (dx, dy) mm in the measuring frame}.
+
+    Other turn points stay (keep_turns); curve points between them follow proportionally; the sew
+    line moves with the cut line corner it faces; notches keep their place along the outline.
+    """
+    fpts = p.framed_boundary(frame)
+    anchors = {} if not keep_turns else {k: (0.0, 0.0) for k in p.turn}
+    anchors.update(moves)
+    dl = interpolate_deltas(fpts, anchors)
+    ang = p.grain_angle() if frame == "grain" else 0.0
+    to_file = lambda d: geom.rotate(d, -ang)
+    old = list(p.boundary)
+    p.boundary = [geom.add(q, to_file(d)) for q, d in zip(old, dl)]
+    new_sew = []
+    for line, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)):
+        fl = [p.to_frame(q, frame) for q in line]
+        if cl and len(fl) >= 3:
+            sd = sew_line_deltas(fpts, anchors, fl)
+            new_sew.append([geom.add(q, to_file(d)) for q, d in zip(line, sd)])
+        else:
+            new_sew.append([geom.add(q, to_file(delta_at_s(fpts, dl, geom.project(fpts, fq)[0]))) for q, fq in zip(line, fl)])
+    p.sew = new_sew
+    for n in p.notches:
+        fq = p.to_frame(n["pt"], frame)
+        n["pt"] = geom.add(n["pt"], to_file(delta_at_s(fpts, dl, geom.project(fpts, fq)[0])))
+    p.recompute_notch_params()
+    return p
