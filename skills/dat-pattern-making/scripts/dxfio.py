@@ -5,6 +5,7 @@ POLYLINE/VERTEX, LWPOLYLINE, LINE, ARC, CIRCLE, POINT, TEXT, MTEXT, SPLINE, INSE
 Binary DXF is not supported (export ASCII from the CAD system).
 """
 import math
+import os
 import re
 
 import geom
@@ -999,3 +1000,99 @@ def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None,
         y += row_h + gap
     w.save(path)
     return path
+
+
+# ---------------------------------------------------------------- graded output (sizes nested, never split)
+def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
+    """Write a graded pattern the way CAD systems exchange it: ONLY the base size, with a grade rule
+    number on every point, plus an ASTM .RUL table next to it (same name). The CAD system reads it
+    back as ONE piece per pattern with every size nested on it, as in the customer's original file.
+    A single-size set is written as it is.
+
+    Returns (rul path or None, [messages for pieces that cannot be written with rules]).
+    """
+    sizes = list(ps.sizes or sort_sizes(list({p.size for p in ps.pieces})))
+    if len(sizes) <= 1:
+        write_pattern(ps, path, unit=unit, style=style, encoding=encoding)
+        return None, []
+    base = str(base or ps.sample_size or sizes[len(sizes) // 2])
+    if base not in sizes:
+        base = sizes[len(sizes) // 2]
+    out = PatternSet()
+    out.style, out.sample_size, out.sizes = ps.style, base, [base]
+    out.encoding = getattr(ps, "encoding", None)
+    out.grade_table = getattr(ps, "grade_table", None) or "DATPM"
+    rules, fails, rid = {}, [], 0
+    for name in ps.piece_names():
+        b = ps.get(name, base)
+        if b is None:
+            fails.append("%s: no base size %s, the piece was not written" % (name, base))
+            continue
+        q = b.transformed(lambda t: t)
+        q.grade = {}
+        q.notches = [dict(n) for n in b.notches]
+        for n in q.notches:
+            n.pop("rule", None)
+        bad = [s for s in sizes if ps.get(name, s) is not None and len(ps.get(name, s).boundary) != len(b.boundary)]
+        missing = [s for s in sizes if ps.get(name, s) is None]
+        if bad:
+            fails.append("%s: sizes %s have a different number of points than the base %s, so they cannot be "
+                         "written as grade rules; only the base size was written for this piece. Fix the point "
+                         "count in the CAD system" % (name, ", ".join(bad), base))
+        elif missing:
+            fails.append("%s: sizes %s are missing; they are graded 0 (same as the base)" % (name, ", ".join(missing)))
+        if not bad:
+            for k in range(len(b.boundary)):
+                rid += 1
+                q.grade[k] = str(rid)
+                rules[str(rid)] = {}
+                for s in sizes:
+                    p = ps.get(name, s)
+                    rules[str(rid)][s] = ((p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
+                                          if p is not None else (0.0, 0.0))
+            # notches: own rule when every size has the same notches, else the CAD keeps them on the line
+            if all(ps.get(name, s) is None or len(ps.get(name, s).notches) == len(b.notches) for s in sizes):
+                for j, n in enumerate(q.notches):
+                    rid += 1
+                    n["rule"] = str(rid)
+                    rules[str(rid)] = {}
+                    for s in sizes:
+                        p = ps.get(name, s)
+                        pt = p.notches[j]["pt"] if p is not None else b.notches[j]["pt"]
+                        rules[str(rid)][s] = (pt[0] - b.notches[j]["pt"][0], pt[1] - b.notches[j]["pt"][1])
+        out.pieces.append(q)
+    write_pattern(out, path, unit=unit, sizes=[base], with_grade=True, style=style, encoding=encoding)
+    rul = os.path.splitext(path)[0] + ".rul"
+    write_rul(rul, sizes, base, rules, unit, out.grade_table)
+    return rul, fails
+
+
+def sibling_rul(path):
+    """The .rul file next to a DXF with the same name (any letter case), or None."""
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    d = os.path.dirname(os.path.abspath(path))
+    try:
+        for f in os.listdir(d):
+            if f.lower() == stem + ".rul":
+                return os.path.join(d, f)
+    except OSError:
+        pass
+    return None
+
+
+def read_graded(path, rul=None, **kw):
+    """Read a pattern; a base-size DXF with a grade rule table (given, or <name>.rul next to it) is
+    expanded into every size of the table, the way the CAD system shows it (sizes nested on one piece)."""
+    ps = read_pattern(path, rul=rul, **kw)
+    rul = rul or sibling_rul(path)
+    if rul and len(ps.sizes) <= 1 and any(p.grade for p in ps.pieces):
+        import grade  # here: grade imports this module
+        info = read_rul(rul, kw.get("units") or ps.source_unit)
+        if len(info["sizes"]) > 1:
+            out = grade.expand_rul(ps, info["rules_mm"], info["sizes"], info["sample"] or ps.sample_size)
+            out.meta = dict(ps.meta, rul=rul)
+            out.source_unit, out.units_note, out.encoding = ps.source_unit, ps.units_note, getattr(ps, "encoding", None)
+            out.grade_table = info.get("table") or getattr(ps, "grade_table", None)
+            out.warnings = list(ps.warnings) + list(out.warnings)
+            return out
+    return ps

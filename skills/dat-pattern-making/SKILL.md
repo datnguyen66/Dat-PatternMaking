@@ -20,6 +20,7 @@ python scripts/datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json] 
 ```
 
 Lệnh này chạy liền **inspect → spec → points → check**, **không sửa gì**, và xuất `out/review/BAO_CAO_KIEM_TRA.md` + `BAO_CAO_KIEM_TRA.xlsx`. Báo cáo gồm: kết luận ĐẠT/CHƯA ĐẠT, POM lệch theo size, bước nhảy lệch, đường may không khớp, lỗi chi tiết, **đề xuất sửa chưa áp dụng** (size gốc được đánh dấu riêng), và mục "Bạn có muốn sửa không?" với các lựa chọn đánh số.
+- Rập lớn (nhiều chi tiết, nhiều size): bước tính đề xuất sửa tự dừng sau `--time-limit` giây (mặc định 120) và ghi rõ là kết quả một phần. Thêm `--no-proposal` để chỉ kiểm tra, không tính đề xuất. Chạy lệnh ở tiền cảnh và chờ nó kết thúc; không dùng vòng lặp `until ... sleep` để chờ file báo cáo.
 - Chưa có map: báo cáo dừng ở mục 3 (điểm rập). Viết map theo `points/` và hỏi người dùng các điểm chưa rõ, rồi chạy lại `review` với `--map`.
 - Sau khi chạy: gửi người dùng đường dẫn báo cáo, tóm tắt kết luận và các POM lệch, rồi **hỏi họ chọn lựa chọn nào. Dừng lại chờ trả lời.**
 
@@ -42,6 +43,7 @@ Lệnh này chạy liền **inspect → spec → points → check**, **không s�
 8. **Không báo "đạt" khi báo cáo còn FAIL/ERR.** Kết luận lấy từ dòng `Verdict` của báo cáo. Mỗi FAIL phải đi kèm nguyên nhân và đề xuất sửa cụ thể: điểm nào, size nào, dời bao nhiêu, theo hướng nào.
 9. **Nhảy size xong luôn kiểm tra lại**: đo lại POM ở mọi size, đi đường may ở mọi size, kiểm tra bộ nhảy (nest). Một bộ rập nhảy size chưa đo lại thì chưa được giao.
 10. **Không tin rập gốc.** Rập của khách thường có lỗi: điểm trùng, gai nhọn, vòng tự cắt nhỏ, bấm lệch khỏi đường cắt, và nhất là **size gốc không đúng thông số**. Nếu chỉ cộng bước nhảy vào size gốc sai thì mọi size đều sai theo. `review` phát hiện điều này và đề xuất cách sửa; việc sửa (`fix --confirm`, `grade --fit`, `--repair`, `--fix-base`) chỉ làm khi người dùng đồng ý (xem `references/auto-correction.md`). Luôn trình bày cho người dùng **điểm nào sẽ dời / đã dời, size nào, bao nhiêu**. Dòng `cannot be reached` hoặc FAIL của bước làm sạch phải sửa trong CAD hoặc sửa map; không được bỏ qua.
+11. **Không tách size.** Rập xuất ra luôn giữ các size **lồng nhau trên một chi tiết** như bản gốc: file `.dxf` chỉ chứa size gốc, mỗi điểm một số quy tắc, kèm file `.rul` cùng tên (đặt chung thư mục khi mở trong CAD). Mở trong Optitex/Gerber/Lectra ra **một chi tiết cho mỗi rập** với đủ các size. Chỉ thêm `--split-sizes` (ghi thêm `<tên>_tach_size.dxf`, mỗi size một chi tiết riêng) khi người dùng **yêu cầu rõ**. Khi đọc, file `.dxf` có `.rul` cùng tên được dựng lại đủ size (`--no-rul` để bỏ qua).
 
 ## Quy trình làm việc
 
@@ -55,19 +57,19 @@ Chi tiết từng bước: `references/workflow.md`. Tóm tắt:
 | 3. Đánh số điểm | `datpm.py points rap.dxf --piece FRONT --out out/points` | danh sách điểm (idx, TURN/curve, toạ độ theo canh sợi), SVG đánh số |
 | 4. Viết map đo POM | tạo `pom_map.json` (mẫu: `templates/`) | mỗi POM = công thức đo trên mảnh rập |
 | 5. Kiểm tra | `datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json --nest --out out/check` | `report.md`, `report.xlsx`, `nest_*.svg` |
-| 6. Sửa (chỉ khi người dùng đồng ý) | tự động: `datpm.py fix rap.dxf --spec ... --map ... --base M --out out/fix --confirm` (thêm `--fix-base` chỉ khi người dùng cho sửa size gốc); bằng tay: `datpm.py adjust rap.dxf --map ... --moves sua.json --spec ... --out out/fix` | `fixed.dxf` + bảng điểm đã dời + báo cáo lại |
-| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | cộng bước nhảy, đo lại; `graded_nest.dxf`, `base_with_rules.dxf` + `.rul`, báo cáo. Còn lệch thì hỏi người dùng có muốn `--fit` (và `--repair`) không |
+| 6. Sửa (chỉ khi người dùng đồng ý) | tự động: `datpm.py fix rap.dxf --spec ... --map ... --base M --out out/fix --confirm` (thêm `--fix-base` chỉ khi người dùng cho sửa size gốc); bằng tay: `datpm.py adjust rap.dxf --map ... --moves sua.json --spec ... --out out/fix` | `fixed.dxf` + `fixed.rul` (size lồng nhau) + bảng điểm đã dời + báo cáo lại |
+| 7. Nhảy size | `datpm.py grade rap_goc.dxf --rules grade.json --spec ... --map ... --out out/grade` | cộng bước nhảy, đo lại; `graded.dxf` + `graded.rul` (size lồng nhau), báo cáo. Còn lệch thì hỏi người dùng có muốn `--fit` (và `--repair`) không |
 | 8. Giao sản xuất | checklist `references/production-checklist.md` | DXF đúng định dạng nhà máy dùng + báo cáo Excel |
 
 Các lệnh khác:
-- `datpm.py repair rap.dxf [--map pom_map.json]`: chỉ làm sạch (điểm trùng, gai, vòng tự cắt nhỏ, bấm lệch, bấm trùng) và ghi `repaired.dxf`, `repair_log.csv`. Có `--map` thì ghi thêm map đã đánh số lại điểm.
+- `datpm.py repair rap.dxf [--map pom_map.json]`: chỉ làm sạch (điểm trùng, gai, vòng tự cắt nhỏ, bấm lệch, bấm trùng) và ghi `repaired.dxf` + `repaired.rul`, `repair_log.csv`. Có `--map` thì ghi thêm map đã đánh số lại điểm.
 - `datpm.py expand base.dxf --rul file.rul`: dựng mọi size từ size gốc + bảng RUL (khi khách gửi kiểu này).
 - `datpm.py rules graded.dxf`: rút quy tắc nhảy từ một bộ đã nhảy, và kiểm tra độ đều của bước nhảy.
 - `datpm.py export pieces.json --format dxf|svg`: ghi lại DXF hoặc SVG.
 - `datpm.py measure ...`: như `check` nhưng bỏ phần kiểm tra mảnh.
 - `datpm.py selftest`: chạy bộ test tích hợp.
 
-Lệnh chạy từ thư mục skill: `python scripts/datpm.py ...`. Thêm `--unit cm|in|mm` để chọn đơn vị báo cáo. Nếu DXF dùng tên layer thay cho số ASTM, thêm `--layer-map map.json` (mẫu: `templates/layer-map.example.json`).
+Lệnh chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nếu `python` báo "Python was not found" (lối tắt Microsoft Store), dùng `py scripts/datpm.py ...` hoặc `python3`; kiểm tra trước bằng `py --version`. Thêm `--unit cm|in|mm` để chọn đơn vị báo cáo. Nếu DXF dùng tên layer thay cho số ASTM, thêm `--layer-map map.json` (mẫu: `templates/layer-map.example.json`).
 
 ## Viết map đo POM (bước quan trọng nhất)
 
@@ -110,7 +112,7 @@ Nguyên tắc, cách phân bổ bước nhảy cho thân, tay, cổ, quần, vá
 - Hệ trục theo canh sợi. Chọn điểm gốc (zero point) giữ đứng yên, ví dụ giữa trước tại lai hoặc ngực, và giữ nhất quán.
 - Điểm góc không có quy tắc là **FAIL** trong báo cáo, vì hình dạng góc đó không được kiểm soát.
 - `grade` mặc định: cộng bước nhảy theo quy tắc rồi đo lại toàn bộ. **Không sửa size gốc, không hiệu chỉnh.** Khi người dùng đồng ý, thêm: `--repair` (làm sạch size gốc, đánh số lại map); `--fit` (**hiệu chỉnh** các size đã nhảy: dời điểm có quy tắc, chỉ theo trục mà quy tắc nhảy, cho đến khi mọi POM bằng thông số và mọi đường may khớp; size gốc vẫn khoá); `--fix-base` (cho phép sửa cả size gốc).
-- Kết quả gồm `graded_nest.dxf` (mỗi size một block) và `base_with_rules.dxf` + `base_with_rules.rul` (size gốc đã hiệu chỉnh + bảng quy tắc ASTM đọc lại từ hình đã hiệu chỉnh, dựng lại khớp từng điểm). Hỏi nhà máy hoặc khách dùng hệ CAD nào để giao đúng kiểu. Nhảy xong phải đọc báo cáo kiểm tra tự động đi kèm.
+- Kết quả là `graded.dxf` + `graded.rul`: size gốc, mỗi điểm (và mỗi bấm) một số quy tắc, bảng quy tắc ASTM đọc lại từ hình cuối cùng, nên CAD dựng lại khớp từng điểm (< 0,05 mm) với **các size lồng nhau trên một chi tiết**. Không tách size trừ khi người dùng yêu cầu (`--split-sizes`). Nhảy xong phải đọc báo cáo kiểm tra tự động đi kèm.
 - Khi chỉ có một size gốc, máy không phân biệt được lỗi thuộc mảnh nào nếu POM đo trên nhiều mảnh (ví dụ 1/2 ngực = thân trước + thân sau). Khi đó phần sửa được chia giữa các mảnh. Đọc bảng điểm đã dời; nếu biết mảnh nào sai, khoá hoặc tăng độ cứng các điểm còn lại bằng khối `fit` trong map rồi chạy lại.
 
 ## Định dạng file

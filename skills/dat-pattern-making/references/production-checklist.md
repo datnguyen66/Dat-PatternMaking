@@ -45,7 +45,7 @@
 
 ## F. File giao
 
-- [ ] DXF đúng kiểu CAD cần: bộ đủ size (`graded_nest.dxf`) hoặc size gốc + RUL (`base_with_rules.*`).
+- [ ] DXF giữ size lồng nhau: `.dxf` size gốc + `.rul` cùng tên, mở trong CAD ra một chi tiết cho mỗi rập. Không tách size nếu khách không yêu cầu.
 - [ ] Đã mở thử trong CAD đích: đơn vị, tên mảnh, số lượng, bấm, canh sợi, đủ size.
 - [ ] In thử 1:1 ô 10 cm (SVG hoặc plotter) nếu giao rập giấy.
 - [ ] `report.xlsx` + `report.md` + danh sách giả định gửi kèm.

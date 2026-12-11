@@ -131,7 +131,7 @@ Mặc định `grade` chỉ cộng bước nhảy và đo lại. Nếu báo cáo
 ## 8. Giao cho sản xuất
 
 Theo `production-checklist.md`. Giao:
-- DXF theo yêu cầu CAD: `graded_nest.dxf` (mọi size, mỗi size một block) hoặc `base_with_rules.dxf` + `.rul`.
+- DXF: `graded.dxf` + `graded.rul` (size lồng nhau trên một chi tiết). Bản tách size (`--split-sizes`) chỉ khi người dùng yêu cầu.
 - `report.xlsx` + `report.md`.
 - Danh sách giả định (cách đo, đường may, co rút, cử động) và những điểm còn chờ khách xác nhận.
 

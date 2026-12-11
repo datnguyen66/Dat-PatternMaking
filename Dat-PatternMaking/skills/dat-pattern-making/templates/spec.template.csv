@@ -1,0 +1,6 @@
+STYLE: ______  Measurements in cm
+
+Code,Description,Tol (-),Tol (+),XS,S,M,L,XL,How to measure
+CHEST,1/2 Chest 2.5 cm below armhole,1,1,,,,,,Straight across 2.5 cm below armhole
+LENGTH,Body length from HPS,1,1,,,,,,From HPS straight down to hem
+SHOULDER,Across shoulder,0.5,0.5,,,,,,Shoulder point to shoulder point

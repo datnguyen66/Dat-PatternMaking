@@ -19,7 +19,10 @@ Which points move:
   * else the map's "fit" block: {"move": {"FRONT": {"UA": "xy", "HEM_SIDE": "x"}}, "lock": {...}},
   * else every named point of the map that is an outline vertex, except along a fold (mirror) line.
 """
+import json
 import math
+import re
+import time
 
 import geom
 import measure
@@ -136,11 +139,16 @@ def targets(pmap, spec, size, unit):
     return out
 
 
-def evaluate(ps, pmap, size, tg):
+def evaluate(ps, pmap, size, tg, only=None):
+    """Residual (measured - expected, mm) of each target; with `only` (indices), the others are None."""
     R = measure.Resolver(ps, pmap)
     vals = []
     seams = {sd.get("name", "seam"): sd for sd in pmap.get("seams", [])}
-    for kind, code, exp, w in tg:
+    only = None if only is None else set(only)
+    for i, (kind, code, exp, w) in enumerate(tg):
+        if only is not None and i not in only:
+            vals.append(None)
+            continue
         try:
             if kind == "pom":
                 v = R.pom_value(code, size)[0]
@@ -151,6 +159,25 @@ def evaluate(ps, pmap, size, tg):
         except (measure.MapError, KeyError, ValueError, ZeroDivisionError, IndexError):
             vals.append(None)
     return vals
+
+
+def target_deps(pmap, tg, aliases):
+    """Pieces (aliases) each target is measured on, from the words of its map entry; None = unknown
+    (then it is evaluated for every variable). Lets the Jacobian skip targets a point cannot change."""
+    poms = pmap.get("poms", {})
+    seams = {sd.get("name", "seam"): sd for sd in pmap.get("seams", [])}
+    up = {str(a).upper(): a for a in aliases}
+    out = []
+    for kind, code, exp, w in tg:
+        d = poms.get(code) if kind == "pom" else seams.get(code)
+        words = set(t.upper() for t in re.findall(r"[^\s\"'.,:;()\[\]{}+*/=<>|]+", json.dumps(d, ensure_ascii=False))) if d else set()
+        hit = {up[t] for t in words if t in up}
+        # a POM built from other POMs depends on their pieces too: stay safe
+        if not hit or any(t in {str(c).upper() for c in poms} - {str(code).upper()} for t in words):
+            out.append(None)
+        else:
+            out.append(hit)
+    return out
 
 
 # ---------------------------------------------------------------- linear algebra
@@ -269,9 +296,12 @@ def fit_size(ps, pmap, spec, size, movable, opts=None, priors=None):
     wts = (pmap.get("fit", {}) or {}).get("weight", {}) or {}
     stiff = [float((wts.get(v.alias) or {}).get(v.point, 1.0)) for v in vs]
 
-    def resid(xx):
-        r = evaluate(_moved(ps, size, vs, xx, frames), pmap, size, tg)
-        return r
+    def resid(xx, only=None):
+        return evaluate(_moved(ps, size, vs, xx, frames), pmap, size, tg, only)
+
+    deps = target_deps(pmap, tg, {v.alias for v in vs})
+    col_rows = [[i for i in rows if deps[i] is None or v.alias in deps[i]] for v in vs]
+    deadline = opts.get("deadline")
 
     def cost(r, xx):
         return (sum((r[i] * w[i]) ** 2 for i in rows if r[i] is not None) + sum(1e6 for i in rows if r[i] is None)
@@ -289,15 +319,21 @@ def fit_size(ps, pmap, spec, size, movable, opts=None, priors=None):
         info["iterations"] = it
         if all(r[i] is not None and abs(r[i]) <= goal * tg[i][3] for i in rows):
             break
-        # Jacobian by finite differences (central)
+        if deadline and time.time() > deadline:
+            info["notes"].append("stopped at the time limit after %d iteration(s): the result is partial (raise --time-limit)" % it)
+            break
+        # Jacobian by finite differences (central), only on the targets the point's piece can change
         J = []
         for j in range(len(vs)):
+            if not col_rows[j]:
+                J.append([0.0] * len(tg))
+                continue
             xp = list(x)
             xm = list(x)
             xp[j] += h
             xm[j] -= h
-            rp = resid(xp)
-            rm = resid(xm)
+            rp = resid(xp, col_rows[j])
+            rm = resid(xm, col_rows[j])
             J.append([((rp[i] - rm[i]) / (2 * h)) if (rp[i] is not None and rm[i] is not None) else 0.0 for i in range(len(tg))])
         active = [j for j in range(len(vs)) if any(abs(J[j][i]) > 1e-6 for i in rows)]
         if not active:
@@ -367,6 +403,9 @@ def fit(ps, pmap, spec, sizes=None, movable=None, opts=None, protect=None):
         if tg and all(v is not None and abs(v) <= t[3] + 1e-9 for v, t in zip(r, tg)):
             trusted.append(s)
     priors = grading_priors(ps, pmap, sizes, trusted)
+    opts = dict(opts or {})
+    if opts.get("time_limit"):
+        opts["deadline"] = time.time() + float(opts["time_limit"])
     for s in sizes:
         new, info = fit_size(cur, pmap, spec, s, movable, opts, priors)
         if s in protect:

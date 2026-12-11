@@ -100,6 +100,8 @@ Khi một POM đo trên nhiều mảnh (1/2 ngực = thân trước + thân sau)
 | `--repair` | làm sạch rập trước | tắt |
 | `--fix-base` | cho phép sửa cả size gốc | tắt (size gốc khoá) |
 | `--base M` | size gốc (nếu file không ghi Sample Size) | |
+| `--no-proposal` | review: bỏ bước tính đề xuất sửa (nhanh) | |
+| `--time-limit 120` | review: số giây tối đa cho bước đề xuất (mặc định 120); grade/fix: không giới hạn nếu không ghi | kết quả một phần được ghi rõ |
 | `--sizes-only L,XL` | `fix` chỉ sửa các size này | mọi size |
 
 ## 3. Đọc kết quả
@@ -119,6 +121,6 @@ Một điểm dời tới giới hạn `--max-move`: gần như chắc chắn **
 ## 4. Đảm bảo và giới hạn
 
 - Sau hiệu chỉnh, toàn bộ rập được **đo lại độc lập** (POM, bước nhảy, đường may, mảnh, bộ nhảy). `Verdict: PASS` chỉ khi không còn FAIL/ERR. Kết luận luôn lấy từ lần đo lại này, không lấy từ bộ giải.
-- `base_with_rules.rul` được **đọc lại từ hình đã hiệu chỉnh**: size gốc + RUL dựng lại đúng từng size (sai số < 0,05 mm khi kiểm).
+- `graded.rul` (và `fixed.rul`) được **đọc lại từ hình đã hiệu chỉnh**: size gốc + RUL dựng lại đúng từng size (sai số < 0,05 mm khi kiểm).
 - Máy chỉ đảm bảo những gì có trong map: POM có thông số và đường may đã khai báo. Hình dạng không có POM (độ cong vòng cổ, độ xuôi vai nếu không đo) chỉ được giữ theo tỷ lệ. Map càng đủ POM và đường may thì hiệu chỉnh càng chắc.
 - Hiệu chỉnh không thay được việc xem rập: đọc bảng điểm đã dời, mở `nest_<mảnh>.svg` hoặc DXF trong CAD, và may mẫu trước khi cắt hàng loạt.

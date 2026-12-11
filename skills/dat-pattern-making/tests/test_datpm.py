@@ -236,11 +236,12 @@ def test_cli():
     code = datpm.main(["grade", os.path.join(EX, "tee_base_M.dxf"), "--rules", os.path.join(EX, "grade_rules.json"),
                        "--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", os.path.join(TMP, "g")])
     assert code == 0
-    for f in ("graded_nest.dxf", "base_with_rules.dxf", "base_with_rules.rul", "report.xlsx"):
+    for f in ("graded.dxf", "graded.rul", "report.xlsx"):
         assert os.path.exists(os.path.join(TMP, "g", f)), f
-    assert datpm.main(["inspect", os.path.join(TMP, "g", "graded_nest.dxf"), "--out", os.path.join(TMP, "i")]) == 0
+    assert not any("tach_size" in f for f in os.listdir(os.path.join(TMP, "g")))   # sizes never split unless asked
+    assert datpm.main(["inspect", os.path.join(TMP, "g", "graded.dxf"), "--out", os.path.join(TMP, "i")]) == 0
     assert datpm.main(["rules", os.path.join(EX, "tee_graded.dxf"), "--out", os.path.join(TMP, "r")]) == 0
-    assert datpm.main(["expand", os.path.join(TMP, "g", "base_with_rules.dxf"), "--rul", os.path.join(TMP, "g", "base_with_rules.rul"),
+    assert datpm.main(["expand", os.path.join(TMP, "g", "graded.dxf"), "--rul", os.path.join(TMP, "g", "graded.rul"),
                        "--out", os.path.join(TMP, "e")]) == 0
 
 
@@ -296,6 +297,11 @@ def test_repair_spike_and_remap():
     assert pm["points"]["FRONT"]["SNP"]["vertex"] == load("pom_map.json")["points"]["FRONT"]["SNP"]["vertex"]
 
 
+def graded_pieces(d):
+    from model import PatternSet
+    return PatternSet.load(os.path.join(d, "graded_pieces.json"))
+
+
 def test_grade_bad_base_is_fitted_to_spec():
     path, mp = _bad_base()
     out = os.path.join(TMP, "gbad")
@@ -303,24 +309,25 @@ def test_grade_bad_base_is_fitted_to_spec():
             "--map", mp, "--out"]
     # default = increments only, nothing corrected: the faults of the base go to every size
     assert datpm.main(args + [out + "0"]) == 1
-    g0 = dxfio.read_pattern(os.path.join(out + "0", "graded_nest.dxf"))
+    g0 = dxfio.read_graded(os.path.join(out + "0", "graded.dxf"))
     b0 = dxfio.read_pattern(path)
     assert max(geom.dist(x, y) for x, y in zip(g0.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
     # --fit without --fix-base: graded sizes fitted, the base size is NOT changed (still NOT READY)
     assert datpm.main(args + [out + "1", "--fit"]) == 1
-    g1 = dxfio.read_pattern(os.path.join(out + "1", "graded_nest.dxf"))
+    g1 = dxfio.read_graded(os.path.join(out + "1", "graded.dxf"))
     assert max(geom.dist(x, y) for x, y in zip(g1.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
     # the user asked for everything: clean + grade + fit, base included
     assert datpm.main(args + [out, "--repair", "--fit", "--fix-base"]) == 0
-    g = dxfio.read_pattern(os.path.join(out, "graded_nest.dxf"))
+    g = graded_pieces(out)
     pm = measure.load_map(os.path.join(EX, "pom_map.json"))
     res = measure.run(g, pm, specmod.load(os.path.join(EX, "spec.csv")))
     assert all(r["status"] == "OK" for r in res["rows"]), [r for r in res["rows"] if r["status"] != "OK"]
     assert all(r["status"] == "OK" for r in res["seams"])
     assert max(abs(r["diff_mm"]) for r in res["rows"]) < 0.6
     # base + RUL written after the fit rebuild the same sizes
-    b = dxfio.read_pattern(os.path.join(out, "base_with_rules.dxf"))
-    info = dxfio.read_rul(os.path.join(out, "base_with_rules.rul"))
+    b = dxfio.read_pattern(os.path.join(out, "graded.dxf"))
+    assert b.sizes == ["M"]                                   # one piece per pattern, sizes nested via the RUL
+    info = dxfio.read_rul(os.path.join(out, "graded.rul"))
     e = grade.expand_rul(b, info["rules_mm"], info["sizes"], info["sample"])
     for p in e.pieces:
         q = g.get(p.name, p.size)
@@ -437,13 +444,39 @@ def test_review_and_fix_need_consent():
     assert not os.path.exists(os.path.join(fx, "fixed.dxf"))
     # fix --confirm: L corrected, base M untouched
     assert datpm.main(["fix", path] + common + ["--out", fx, "--confirm"]) == 1     # base M still off
-    f = dxfio.read_pattern(os.path.join(fx, "fixed.dxf"))
+    f = dxfio.read_graded(os.path.join(fx, "fixed.dxf"))
+    assert len(f.sizes) == 4 and dxfio.read_pattern(os.path.join(fx, "fixed.dxf")).sizes == ["M"]
     assert max(geom.dist(x, y) for x, y in zip(f.get("FRONT", "M").boundary, ps.get("FRONT", "M").boundary)) < 0.01
     res = measure.run(f, load("pom_map.json"), specmod.load(os.path.join(EX, "spec.csv")))
     assert [r for r in res["rows"] if r["code"] == "A" and r["size"] == "L"][0]["status"] == "OK"
     # with --fix-base the base is corrected too
     assert datpm.main(["fix", path] + common + ["--out", fx + "b", "--confirm", "--fix-base"]) == 0
     assert open(path, "rb").read() == before                                     # source file never changed
+
+
+
+def test_output_keeps_sizes_nested():
+    """A written pattern is base size + rules (one piece per pattern in the CAD), rebuilt point for point;
+    sizes are split into separate pieces only on request."""
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+    d = os.path.join(TMP, "nested")
+    assert datpm.main(["repair", os.path.join(EX, "tee_graded.dxf"), "--out", d]) == 0
+    assert sorted(f for f in os.listdir(d) if f.endswith((".dxf", ".rul"))) == ["repaired.dxf", "repaired.rul"]
+    raw = dxfio.read_pattern(os.path.join(d, "repaired.dxf"))
+    assert raw.sizes == [ps.sample_size or "M"] and len(raw.pieces) == len(ps.piece_names())
+    back = dxfio.read_graded(os.path.join(d, "repaired.dxf"))
+    assert back.sizes == ps.sizes
+    for p in ps.pieces:
+        q = back.get(p.name, p.size)
+        assert max(geom.dist(x, y) for x, y in zip(p.boundary, q.boundary)) < 0.05, (p.name, p.size)
+        assert len(q.notches) == len(p.notches)
+        assert all(geom.dist(n["pt"], m["pt"]) < 0.05 for n, m in zip(p.notches, q.notches))
+    # check reads base + .rul next to it as the full size set
+    assert datpm.main(["check", os.path.join(d, "repaired.dxf"), "--spec", os.path.join(EX, "spec.csv"),
+                       "--map", os.path.join(EX, "pom_map.json"), "--out", d + "c"]) == 0
+    # split only on request
+    assert datpm.main(["repair", os.path.join(EX, "tee_graded.dxf"), "--out", d + "s", "--split-sizes"]) == 0
+    assert os.path.exists(os.path.join(d + "s", "repaired_tach_size.dxf"))
 
 
 if __name__ == "__main__":

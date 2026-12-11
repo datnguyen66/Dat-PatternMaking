@@ -56,8 +56,8 @@ Hàm cho phép: `min, max, abs, round, sqrt`. Biến `BREAK` = số thứ tự b
 4. Đường may: góc đường may đi theo góc đường cắt tương ứng (cạnh song song); điểm cong đi theo tỷ lệ.
 5. Đường trong (internal), lỗ khoan (drill): dời theo trung bình có trọng số khoảng cách. Canh sợi tịnh tiến, không xoay.
 6. Đổi (dx, dy) từ hệ canh sợi về hệ trục file và ghi ra:
-   - `graded_nest.dxf`: mỗi mảnh × size là một block AAMA, có "Piece Name", "Size", "Quantity", "Material".
-   - `base_with_rules.dxf` + `base_with_rules.rul`: size gốc, **mỗi đỉnh một số quy tắc** `# n`, bảng RUL ASTM với chênh lệch so với size gốc. Vì mọi đỉnh đều có quy tắc, CAD đọc vào tái tạo đúng từng size, không phụ thuộc cách CAD nội suy.
+   - `graded.dxf` + `graded.rul` (mặc định, mọi lệnh ghi rập đều vậy: `fixed`, `repaired`, `adjusted`): size gốc, **mỗi đỉnh một số quy tắc** `# n`, bảng RUL ASTM với chênh lệch so với size gốc. Vì mọi đỉnh đều có quy tắc, CAD đọc vào tái tạo đúng từng size, không phụ thuộc cách CAD nội suy, và các size **lồng nhau trên một chi tiết** như rập gốc. Bấm cũng có quy tắc riêng khi mọi size có cùng số bấm. Mảnh có số điểm khác nhau giữa các size không ghi được bằng quy tắc: báo FAIL, sửa trong CAD.
+   - `<tên>_tach_size.dxf`: mỗi mảnh × size là một block riêng. **Chỉ ghi khi người dùng yêu cầu** (`--split-sizes`).
    - `grade_report.json`: điểm đã có quy tắc, điểm góc chưa có quy tắc, bước nhảy tính được cho từng điểm.
 
 ## Lỗi thường gặp

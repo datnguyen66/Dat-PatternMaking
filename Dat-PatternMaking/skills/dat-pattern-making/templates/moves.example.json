@@ -1,0 +1,26 @@
+{
+ "_readme": "File sua diem cho 'datpm.py adjust'. dx/dy theo he truc canh soi (Y doc canh soi), don vi 'unit'. Cac diem goc khac dung yen.",
+ "unit": "cm",
+ "frame": "grain",
+ "keep_turns": true,
+ "moves": [
+  {
+   "piece": "FRONT",
+   "sizes": [
+    "L"
+   ],
+   "point": "UA",
+   "dx": -0.15,
+   "dy": 0
+  },
+  {
+   "piece": "BACK",
+   "sizes": [
+    "L"
+   ],
+   "point": "UA",
+   "dx": -0.15,
+   "dy": 0
+  }
+ ]
+}

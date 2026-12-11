@@ -1,0 +1,1098 @@
+"""Read and write pattern DXF files (AAMA / ASTM D6673 conventions), and RUL grade rule tables.
+
+Pure standard library. Reads ASCII DXF R12 to R2018 entities that pattern CAD systems export:
+POLYLINE/VERTEX, LWPOLYLINE, LINE, ARC, CIRCLE, POINT, TEXT, MTEXT, SPLINE, INSERT, BLOCK.
+Binary DXF is not supported (export ASCII from the CAD system).
+"""
+import math
+import os
+import re
+
+import geom
+from model import Piece, PatternSet, UNIT_MM, sort_sizes
+
+# ASTM D6673 layer numbers
+L_BOUNDARY, L_TURN, L_CURVE, L_NOTCH, L_GRADEREF, L_MIRROR, L_GRAIN, L_INTERNAL = 1, 2, 3, 4, 5, 6, 7, 8
+L_STRIPE, L_PLAID, L_CUTOUT, L_DRILL, L_SEW, L_ANNOT = 9, 10, 11, 13, 14, 15
+NOTCH_TYPES = {4: "slit", 80: "T", 81: "castle", 82: "check", 83: "U"}
+LAYER_NAMES = {1: "boundary (cut line)", 2: "turn points", 3: "curve points", 4: "notches", 5: "grade reference",
+               6: "mirror line", 7: "grain line", 8: "internal lines", 9: "stripe reference", 10: "plaid reference",
+               11: "internal cutouts", 13: "drill holes", 14: "sew lines", 15: "annotation text",
+               80: "T-notch", 81: "castle notch", 82: "check notch", 83: "U-notch",
+               84: "boundary validation curve", 85: "internal validation curve", 86: "cutout validation curve",
+               87: "sew line validation curve"}
+
+# Heuristic mapping for named layers (Lectra, Optitex, CLO, Illustrator, generic CAD)
+NAME_HINTS = [
+    (r"(^|[^A-Z])(CUT|OUTLINE|BOUNDARY|CUTLINE|CUT_LINE|PERIMETER|KONTUR|SCHNITT)", L_BOUNDARY),
+    (r"(SEW|SEAM|STITCH|NAHT|MAY)", L_SEW),
+    (r"(NOTCH|BAM|KNIPS)", L_NOTCH),
+    (r"(GRAIN|FADENLAUF|CANH)", L_GRAIN),
+    (r"(DRILL|HOLE|PUNCH|BOHR)", L_DRILL),
+    (r"(MIRROR|FOLD|SYMM)", L_MIRROR),
+    (r"(INTERNAL|INNER|MARK|PLACEMENT)", L_INTERNAL),
+    (r"(TEXT|ANNOT|LABEL)", L_ANNOT),
+]
+
+KEYS = {
+    "piece name": "name", "piecename": "name", "name": "name", "size": "size", "quantity": "qty",
+    "qty": "qty", "material": "material", "category": "category", "annotation": "annotation",
+    "rotation": "rotation", "style name": "style", "style": "style", "sample size": "sample_size",
+    "base size": "sample_size", "grade rule table": "grade_table", "units": "units", "unit": "units",
+    "creation date": "date", "author": "author", "version": "version", "fold": "fold", "flip": "flip",
+    "tilt": "tilt", "piece quantity": "qty",
+}
+
+
+# ---------------------------------------------------------------- tokenizer
+CODEPAGES = {"ANSI_936": "gbk", "ANSI_950": "big5", "ANSI_932": "cp932", "ANSI_949": "cp949",
+             "ANSI_874": "cp874", "ANSI_1250": "cp1250", "ANSI_1251": "cp1251", "ANSI_1252": "cp1252",
+             "ANSI_1253": "cp1253", "ANSI_1254": "cp1254", "ANSI_1255": "cp1255", "ANSI_1256": "cp1256",
+             "ANSI_1257": "cp1257", "ANSI_1258": "cp1258", "UTF8": "utf-8", "UTF-8": "utf-8"}
+CODEPAGE_OF = {"gbk": "ANSI_936", "gb2312": "ANSI_936", "gb18030": "ANSI_936", "big5": "ANSI_950",
+               "cp932": "ANSI_932", "shift_jis": "ANSI_932", "cp949": "ANSI_949", "cp874": "ANSI_874",
+               "cp1250": "ANSI_1250", "cp1251": "ANSI_1251", "cp1252": "ANSI_1252", "cp1258": "ANSI_1258",
+               "ascii": "ANSI_1252", "latin-1": "ANSI_1252"}
+LAST_ENCODING = {"encoding": None, "how": ""}
+
+
+def _cjk_share(text):
+    hi = [ch for ch in text if ord(ch) > 127]
+    if not hi:
+        return 0.0
+    cjk = sum(1 for ch in hi if 0x3000 <= ord(ch) <= 0x9FFF or 0xAC00 <= ord(ch) <= 0xD7AF or 0xFF00 <= ord(ch) <= 0xFFEF)
+    return cjk / len(hi)
+
+
+def detect_encoding(raw, forced=None):
+    """Text encoding of a DXF: forced, else $DWGCODEPAGE, else UTF-8, else Chinese/Japanese/Korean
+    ANSI code pages when the non-ASCII text reads as CJK (Optitex/ET/Richpeace files made on a
+    Chinese Windows), else cp1258 / cp1252. Returns (encoding, how)."""
+    if forced:
+        return forced, "given (--encoding)"
+    m = re.search(rb"\$DWGCODEPAGE\s*\r?\n\s*3\s*\r?\n\s*([A-Za-z0-9_\-]+)", raw[:20000])
+    if m:
+        cp = m.group(1).decode("ascii", "ignore").upper()
+        if cp in CODEPAGES:
+            enc = CODEPAGES[cp]
+            runs = re.findall(rb"[\x80-\xff]+", raw)
+            if enc in ("cp1252", "cp1258") and runs and all(len(r) % 2 == 0 for r in runs):
+                # many Asian CAD exports write ANSI_1252 in the header but store GBK text
+                for alt in ("gbk", "big5", "cp932", "cp949"):
+                    try:
+                        t = raw.decode(alt)
+                    except UnicodeDecodeError:
+                        continue
+                    if _cjk_share(t) > 0.9:
+                        return alt, "header says %s but the text reads as %s" % (cp, alt)
+            return enc, "$DWGCODEPAGE %s" % cp
+    try:
+        raw.decode("utf-8")
+        return "utf-8", "UTF-8"
+    except UnicodeDecodeError:
+        pass
+    runs = re.findall(rb"[\x80-\xff]+", raw)
+    for alt in ("gbk", "big5", "cp932", "cp949"):
+        if not runs or any(len(r) % 2 for r in runs):
+            break
+        try:
+            t = raw.decode(alt)
+        except UnicodeDecodeError:
+            continue
+        if _cjk_share(t) > 0.9:
+            return alt, "text reads as %s (no code page in the header)" % alt
+    for alt in ("cp1258", "cp1252"):
+        try:
+            raw.decode(alt)
+            return alt, "fallback %s" % alt
+        except UnicodeDecodeError:
+            continue
+    return "latin-1", "fallback latin-1"
+
+
+def read_pairs(path, encoding=None):
+    raw = open(path, "rb").read()
+    if raw.startswith(b"AutoCAD Binary DXF"):
+        raise ValueError("binary DXF is not supported: export ASCII DXF from the CAD system")
+    enc, how = detect_encoding(raw, encoding)
+    LAST_ENCODING["encoding"], LAST_ENCODING["how"] = enc, how
+    text = raw.decode(enc, errors="replace")
+    # AutoCAD unicode escapes \U+4E00
+    text = re.sub(r"\\U\+([0-9A-Fa-f]{4})", lambda mm: chr(int(mm.group(1), 16)), text)
+    lines = text.splitlines()
+    pairs = []
+    i = 0
+    n = len(lines)
+    while i + 1 < n:
+        c = lines[i].strip()
+        if c == "":
+            i += 1
+            continue
+        try:
+            code = int(c)
+        except ValueError:
+            i += 1
+            continue
+        pairs.append((code, lines[i + 1].rstrip("\r")))
+        i += 2
+    return pairs
+
+
+def split_entities(pairs, start, end_markers):
+    """Group pairs into entities (each starts with code 0) until an end marker."""
+    ents = []
+    i = start
+    cur = None
+    while i < len(pairs):
+        c, v = pairs[i]
+        if c == 0:
+            if v.strip() in end_markers:
+                if cur:
+                    ents.append(cur)
+                return ents, i
+            if cur:
+                ents.append(cur)
+            cur = [(c, v.strip())]
+        elif cur is not None:
+            cur.append((c, v))
+        i += 1
+    if cur:
+        ents.append(cur)
+    return ents, i
+
+
+def gv(ent, code, default=None, cast=str):
+    for c, v in ent:
+        if c == code:
+            try:
+                return cast(v.strip()) if cast is not str else v.strip()
+            except ValueError:
+                return default
+    return default
+
+
+def gall(ent, code, cast=float):
+    out = []
+    for c, v in ent:
+        if c == code:
+            try:
+                out.append(cast(v.strip()))
+            except ValueError:
+                pass
+    return out
+
+
+def parse_structure(pairs):
+    header = {}
+    blocks = {}       # name -> {"base": (x,y), "ents": [...]}
+    entities = []
+    layer_table = []
+    i = 0
+    while i < len(pairs):
+        c, v = pairs[i]
+        if c == 0 and v.strip() == "SECTION" and i + 1 < len(pairs):
+            sec = pairs[i + 1][1].strip()
+            i += 2
+            if sec == "HEADER":
+                var = None
+                while i < len(pairs) and not (pairs[i][0] == 0 and pairs[i][1].strip() == "ENDSEC"):
+                    cc, vv = pairs[i]
+                    if cc == 9:
+                        var = vv.strip()
+                    elif var and var not in header:
+                        header[var] = vv.strip()
+                    i += 1
+            elif sec == "TABLES":
+                ents, i = split_entities(pairs, i, {"ENDSEC"})
+                for e in ents:
+                    if e[0][1] == "LAYER":
+                        nm = gv(e, 2)
+                        if nm:
+                            layer_table.append(nm)
+            elif sec == "BLOCKS":
+                ents, i = split_entities(pairs, i, {"ENDSEC"})
+                cur = None
+                for e in ents:
+                    t = e[0][1]
+                    if t == "BLOCK":
+                        cur = {"name": gv(e, 2, ""), "base": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                               "ents": [], "layer": gv(e, 8, "0")}
+                    elif t == "ENDBLK":
+                        if cur is not None:
+                            blocks[cur["name"]] = cur
+                        cur = None
+                    elif cur is not None:
+                        cur["ents"].append(e)
+            elif sec == "ENTITIES":
+                entities, i = split_entities(pairs, i, {"ENDSEC"})
+            else:
+                while i < len(pairs) and not (pairs[i][0] == 0 and pairs[i][1].strip() == "ENDSEC"):
+                    i += 1
+        i += 1
+    return header, blocks, entities, layer_table
+
+
+# ---------------------------------------------------------------- entity -> geometry
+def clean_mtext(s):
+    s = re.sub(r"\\[PpNn]", "\n", s)
+    s = re.sub(r"\\[A-Za-z][^;\\]*;", "", s)
+    s = s.replace("{", "").replace("}", "")
+    s = s.replace("%%d", "°").replace("%%p", "±").replace("%%c", "Ø")
+    return s
+
+
+def entity_items(ents):
+    """Convert raw entities to simple items: dict(type, layer, pts, closed, text, ...)."""
+    items = []
+    i = 0
+    while i < len(ents):
+        e = ents[i]
+        t = e[0][1]
+        layer = gv(e, 8, "0")
+        if t == "POLYLINE":
+            flags = gv(e, 70, 0, int)
+            closed = bool(flags & 1)
+            verts = []
+            bul = []
+            j = i + 1
+            while j < len(ents) and ents[j][0][1] == "VERTEX":
+                vf = gv(ents[j], 70, 0, int)
+                if not (vf & 16):  # skip spline frame control points
+                    verts.append((gv(ents[j], 10, 0.0, float), gv(ents[j], 20, 0.0, float)))
+                    bul.append(gv(ents[j], 42, 0.0, float))
+                j += 1
+            if j < len(ents) and ents[j][0][1] == "SEQEND":
+                j += 1
+            items.append({"type": "PL", "layer": layer, "pts": expand_bulges(verts, bul, closed), "closed": closed,
+                          "verts": verts})
+            i = j
+            continue
+        if t == "LWPOLYLINE":
+            flags = gv(e, 70, 0, int)
+            closed = bool(flags & 1)
+            verts, bul = [], []
+            cur = None
+            for c, v in e:
+                if c == 10:
+                    if cur is not None:
+                        verts.append(cur)
+                        bul.append(curb)
+                    cur = [float(v), 0.0]
+                    curb = 0.0
+                elif c == 20 and cur is not None:
+                    cur[1] = float(v)
+                elif c == 42 and cur is not None:
+                    curb = float(v)
+            if cur is not None:
+                verts.append(cur)
+                bul.append(curb)
+            verts = [tuple(p) for p in verts]
+            items.append({"type": "PL", "layer": layer, "pts": expand_bulges(verts, bul, closed), "closed": closed,
+                          "verts": verts})
+        elif t == "LINE":
+            items.append({"type": "PL", "layer": layer, "closed": False,
+                          "pts": [(gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                                  (gv(e, 11, 0.0, float), gv(e, 21, 0.0, float))]})
+        elif t == "ARC":
+            c0 = (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float))
+            items.append({"type": "PL", "layer": layer, "closed": False,
+                          "pts": geom.arc_points(c0, gv(e, 40, 0.0, float), gv(e, 50, 0.0, float), gv(e, 51, 0.0, float))})
+        elif t == "CIRCLE":
+            items.append({"type": "CIRCLE", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                          "r": gv(e, 40, 0.0, float)})
+        elif t == "POINT":
+            items.append({"type": "POINT", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float))})
+        elif t in ("TEXT", "ATTRIB", "ATTDEF"):
+            txt = gv(e, 1, "")
+            if t == "ATTDEF" and not txt:
+                txt = gv(e, 3, "")
+            items.append({"type": "TEXT", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                          "text": txt})
+        elif t == "MTEXT":
+            parts = [v for c, v in e if c == 3] + [v for c, v in e if c == 1]
+            items.append({"type": "TEXT", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                          "text": clean_mtext("".join(parts))})
+        elif t == "SPLINE":
+            deg = gv(e, 71, 3, int)
+            flags = gv(e, 70, 0, int)
+            knots = gall(e, 40)
+            cx, cy = gall(e, 10), gall(e, 20)
+            fx, fy = gall(e, 11), gall(e, 21)
+            if gall(e, 41):
+                pass  # weights ignored: rational splines are rare in pattern files
+            if len(cx) >= 2:
+                pts = geom.bspline_points(list(zip(cx, cy)), deg, knots, samples=max(32, 8 * len(cx)))
+            else:
+                pts = geom.catmull_rom(list(zip(fx, fy)), 8, bool(flags & 1))
+            items.append({"type": "PL", "layer": layer, "pts": pts, "closed": bool(flags & 1), "spline": True})
+        elif t == "INSERT":
+            items.append({"type": "INSERT", "layer": layer, "block": gv(e, 2, ""),
+                          "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
+                          "sx": gv(e, 41, 1.0, float), "sy": gv(e, 42, 1.0, float), "rot": gv(e, 50, 0.0, float)})
+        i += 1
+    return items
+
+
+def expand_bulges(verts, bul, closed):
+    if not verts:
+        return []
+    if not any(abs(b) > 1e-9 for b in bul):
+        return list(verts)
+    out = [verts[0]]
+    n = len(verts)
+    for k in range(n - 1 if not closed else n):
+        p0, p1 = verts[k], verts[(k + 1) % n]
+        seg = geom.bulge_points(p0, p1, bul[k])
+        out.extend(seg)
+    if closed and len(out) > 1 and geom.dist(out[0], out[-1]) < 1e-9:
+        out.pop()
+    return out
+
+
+# ---------------------------------------------------------------- layer classification
+def classify_layer(name, layer_map=None):
+    if layer_map and name in layer_map:
+        return int(layer_map[name])
+    if layer_map:
+        for k, v in layer_map.items():
+            if k.upper() == str(name).upper():
+                return int(v)
+    s = str(name).strip()
+    if re.fullmatch(r"\d+", s):
+        return int(s)
+    u = s.upper()
+    for pat, code in NAME_HINTS:
+        if re.search(pat, u):
+            return code
+    return None
+
+
+# ---------------------------------------------------------------- chain open segments
+def chain(polylines, tol):
+    """Join open polylines whose ends touch into longer chains."""
+    segs = [list(p) for p in polylines if len(p) >= 2]
+    out = []
+    while segs:
+        cur = segs.pop(0)
+        changed = True
+        while changed:
+            changed = False
+            for k, s in enumerate(segs):
+                if geom.dist(cur[-1], s[0]) <= tol:
+                    cur += s[1:]
+                elif geom.dist(cur[-1], s[-1]) <= tol:
+                    cur += list(reversed(s))[1:]
+                elif geom.dist(cur[0], s[-1]) <= tol:
+                    cur = s[:-1] + cur
+                elif geom.dist(cur[0], s[0]) <= tol:
+                    cur = list(reversed(s))[:-1] + cur
+                else:
+                    continue
+                segs.pop(k)
+                changed = True
+                break
+        out.append(cur)
+    return out
+
+
+def parse_kv(text):
+    m = re.match(r"^\s*([A-Za-z][A-Za-z _]*?)\s*[:=]\s*(.*)$", text)
+    if not m:
+        return None, None
+    key = m.group(1).strip().lower()
+    return KEYS.get(key), m.group(2).strip()
+
+
+# ---------------------------------------------------------------- piece assembly
+def build_piece(items, name_hint, layer_map, tol, warnings):
+    by = {}
+    for it in items:
+        code = classify_layer(it.get("layer", "0"), layer_map)
+        it["code"] = code
+        by.setdefault(code, []).append(it)
+    texts = [it for it in items if it["type"] == "TEXT"]
+    info = {}
+    raw_texts = []
+    grade_texts = []
+    annotations = []
+    for t in texts:
+        for line in str(t["text"]).split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("#"):
+                grade_texts.append((t["pt"], line[1:].strip().split()[0] if line[1:].strip() else ""))
+                continue
+            k, v = parse_kv(line)
+            if k:
+                if k == "annotation":
+                    annotations.append(v)
+                else:
+                    info.setdefault(k, v)
+            elif t.get("code") == L_ANNOT:
+                annotations.append(line)
+            raw_texts.append(line)
+
+    # boundary
+    bl = [it for it in by.get(L_BOUNDARY, []) if it["type"] == "PL"]
+    boundary = None
+    if bl:
+        is_closed = lambda it: it["closed"] or (len(it["pts"]) > 2 and geom.dist(it["pts"][0], it["pts"][-1]) <= tol)
+        closed = [it["pts"] for it in bl if is_closed(it)]
+        opened = [it["pts"] for it in bl if not is_closed(it)]
+        cands = [geom.dedupe(c, tol * 0.01) for c in closed]
+        if opened:
+            for ch in chain(opened, tol):
+                if len(ch) > 2 and geom.dist(ch[0], ch[-1]) <= tol:
+                    cands.append(geom.dedupe(ch, tol * 0.01))
+                elif len(ch) > 2:
+                    warnings.append("%s: boundary chain is open (gap %.3f), closed automatically" % (name_hint, geom.dist(ch[0], ch[-1])))
+                    cands.append(geom.dedupe(ch, tol * 0.01))
+        cands = [c for c in cands if len(c) >= 3]
+        if cands:
+            cands.sort(key=lambda c: -geom.area(c))
+            boundary = cands[0]
+            if len(cands) > 1:
+                warnings.append("%s: %d closed outlines on the boundary layer, the largest is used" % (name_hint, len(cands)))
+    if boundary is None:
+        return None, info, raw_texts
+    p = Piece(info.get("name") or name_hint, info.get("size", ""), boundary)
+    p.qty = info.get("qty", "")
+    p.material = info.get("material", "")
+    p.category = info.get("category", "")
+    p.rotation = info.get("rotation", "")
+    p.texts = raw_texts
+    p.annotations = annotations
+    p.extra = {k: v for k, v in info.items() if k not in ("name", "size", "qty", "material", "category", "rotation")}
+
+    def nearest_vertex(pt):
+        best, bi = None, None
+        for k, q in enumerate(p.boundary):
+            d = geom.dist(pt, q)
+            if best is None or d < best:
+                best, bi = d, k
+        return bi, best
+
+    # turn and curve points
+    for it in by.get(L_TURN, []):
+        if it["type"] == "POINT":
+            k, d = nearest_vertex(it["pt"])
+            if d <= tol:
+                p.turn.add(k)
+    has_turn_layer = bool(by.get(L_TURN))
+    if not has_turn_layer:
+        # fall back: vertices of the original polyline (not bulge points) with a clear corner
+        for k in range(len(p.boundary)):
+            if geom.angle_at(p.boundary, k) < 165:
+                p.turn.add(k)
+        p.extra["turn_points"] = "estimated from angles (no layer 2 points)"
+    # grade points
+    for pt, rid in grade_texts:
+        if not rid:
+            continue
+        k, d = nearest_vertex(pt)
+        if d <= tol * 5:
+            p.grade[k] = rid
+        else:
+            p.extra.setdefault("unattached_grade_texts", []).append([rid, round(pt[0], 3), round(pt[1], 3)])
+    # notches
+    for code, ntype in NOTCH_TYPES.items():
+        for it in by.get(code, []):
+            if it["type"] == "POINT":
+                p.notches.append({"pt": it["pt"], "type": ntype})
+            elif it["type"] == "PL" and len(it["pts"]) >= 2:
+                a, b = it["pts"][0], it["pts"][-1]
+                da = geom.project(p.boundary, a)[2]
+                db = geom.project(p.boundary, b)[2]
+                on = a if da <= db else b
+                # avoid duplicating a notch already given as a POINT
+                if not any(geom.dist(n["pt"], on) <= tol for n in p.notches):
+                    p.notches.append({"pt": on, "type": ntype})
+    for n in p.notches:
+        n["rule"] = None
+        for pt, rid in grade_texts:
+            if geom.dist(pt, n["pt"]) <= tol and rid:
+                n["rule"] = rid
+    p.recompute_notch_params()
+    for n in p.notches:
+        if n["off"] > tol * 10:
+            warnings.append("%s: notch at (%.2f, %.2f) is %.2f off the boundary" % (p.name, n["pt"][0], n["pt"][1], n["off"]))
+    # grain, mirror
+    gl = [it for it in by.get(L_GRAIN, []) if it["type"] == "PL"]
+    if gl:
+        pts = gl[0]["pts"]
+        p.grain = (pts[0], pts[-1])
+    ml = [it for it in by.get(L_MIRROR, []) if it["type"] == "PL"]
+    if ml:
+        p.mirror = (ml[0]["pts"][0], ml[0]["pts"][-1])
+    # sew lines
+    for it in by.get(L_SEW, []):
+        if it["type"] == "PL" and it["closed"] and len(it["pts"]) >= 3:
+            p.sew.append(geom.dedupe(it["pts"], tol * 0.01))
+            p.sew_closed.append(True)
+    sl = [it["pts"] for it in by.get(L_SEW, []) if it["type"] == "PL" and not it["closed"]]
+    for ch in chain(sl, tol) if sl else []:
+        closed = len(ch) > 2 and geom.dist(ch[0], ch[-1]) <= tol
+        p.sew.append(geom.dedupe(ch, tol * 0.01) if closed else ch)
+        p.sew_closed.append(closed)
+    p.internal = [it["pts"] for it in by.get(L_INTERNAL, []) if it["type"] == "PL"]
+    p.cutouts = [it["pts"] for it in by.get(L_CUTOUT, []) if it["type"] == "PL"]
+    for it in by.get(L_DRILL, []):
+        if it["type"] in ("POINT", "CIRCLE"):
+            p.drills.append(it["pt"])
+    return p, info, raw_texts
+
+
+def detect_units(header, style_info, pieces, forced=None):
+    if forced:
+        return forced, "forced by --units"
+    u = (style_info.get("units") or "").strip().upper()
+    if u:
+        if u.startswith("METRIC") or u in ("MM", "MILLIMETER", "MILLIMETRE"):
+            return "mm", "style text 'Units: %s'" % u
+        if u.startswith("ENGLISH") or u.startswith("INCH") or u == "IN":
+            return "in", "style text 'Units: %s'" % u
+        if u in ("CM",):
+            return "cm", "style text 'Units: %s'" % u
+    ins = header.get("$INSUNITS")
+    if ins in ("1",):
+        return "in", "$INSUNITS=1 (inches)"
+    if ins in ("4",):
+        return "mm", "$INSUNITS=4 (mm)"
+    if ins in ("5",):
+        return "cm", "$INSUNITS=5 (cm)"
+    # heuristic from piece size: a garment piece is 100-1600 mm long
+    if pieces:
+        spans = sorted(max(geom.bbox(p.boundary)[2] - geom.bbox(p.boundary)[0],
+                           geom.bbox(p.boundary)[3] - geom.bbox(p.boundary)[1]) for p in pieces)
+        med = spans[len(spans) // 2]
+        if med > 150:
+            return "mm", "guessed from piece sizes (median span %.0f): CHECK" % med
+        if med > 60:
+            return "cm", "guessed from piece sizes (median span %.1f), could be cm: CHECK" % med
+        return "in", "guessed from piece sizes (median span %.1f), inches or cm: CHECK with --units" % med
+    return "mm", "default"
+
+
+def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None, encoding=None):
+    pairs = read_pairs(path, encoding)
+    header, blocks, entities, layer_table = parse_structure(pairs)
+    warnings = []
+    pieces = []
+    style_info = {}
+    ent_items = entity_items(entities)
+    inserts = [it for it in ent_items if it["type"] == "INSERT"]
+    inserted = {it["block"] for it in inserts}
+    # overall coordinate scale to set the matching tolerance
+    allpts = []
+    for b in blocks.values():
+        for it in entity_items(b["ents"]):
+            if it["type"] == "PL":
+                allpts += it["pts"]
+    for it in ent_items:
+        if it["type"] == "PL":
+            allpts += it["pts"]
+    if allpts:
+        bb = geom.bbox(allpts)
+        diag = math.hypot(bb[2] - bb[0], bb[3] - bb[1])
+    else:
+        diag = 1000.0
+    tol = max(1e-4, diag * 2e-5)
+
+    used_blocks = 0
+    for name, b in blocks.items():
+        if name.startswith("*"):
+            continue
+        items = entity_items(b["ents"])
+        if not items:
+            continue
+        p, info, raw = build_piece(items, name, layer_map, tol, warnings)
+        if p is None:
+            # style block or text-only block
+            for k, v in info.items():
+                style_info.setdefault(k, v)
+            continue
+        p.block = name
+        if name not in inserted and inserts:
+            p.extra["not_inserted"] = True
+        ins = [it for it in inserts if it["block"] == name]
+        if ins and (abs(ins[0]["sx"]) != 1.0 or abs(ins[0]["sy"]) != 1.0):
+            sx, sy = ins[0]["sx"], ins[0]["sy"]
+            warnings.append("%s: block inserted with scale %.4f x %.4f, scale applied" % (name, sx, sy))
+            p = p.transformed(lambda q: (q[0] * sx, q[1] * sy))
+            p.block = name
+        pieces.append(p)
+        used_blocks += 1
+
+    loose = [it for it in ent_items if it["type"] != "INSERT"]
+    if loose:
+        # style text in ENTITIES
+        for it in loose:
+            if it["type"] == "TEXT":
+                for line in str(it["text"]).split("\n"):
+                    k, v = parse_kv(line)
+                    if k and k in ("style", "sample_size", "grade_table", "units", "author", "date", "version"):
+                        style_info.setdefault(k, v)
+        if used_blocks == 0:
+            pieces += pieces_from_flat(loose, layer_map, tol, warnings)
+
+    # sizes
+    for p in pieces:
+        if not p.size:
+            m = re.search(r"[-_ ]([A-Za-z0-9/]+)$", p.block or "")
+            if m and size_list and m.group(1) in size_list:
+                p.size = m.group(1)
+                p.name = re.sub(r"[-_ ]" + re.escape(m.group(1)) + "$", "", p.name)
+        if not p.size:
+            p.size = style_info.get("sample_size", "") or "BASE"
+    unit, note = detect_units(header, style_info, pieces, units)
+    k = UNIT_MM[unit]
+    if k != 1.0:
+        pieces = [rescale(p, k) for p in pieces]
+    ps = PatternSet()
+    ps.pieces = pieces
+    ps.style = style_info.get("style", "")
+    ps.sample_size = style_info.get("sample_size", "")
+    ps.grade_table = style_info.get("grade_table", "")
+    ps.source_unit = unit
+    ps.units_note = note
+    ps.meta = {"file": str(path), "layers": sorted(set(layer_table)), "header_insunits": header.get("$INSUNITS"),
+               "acadver": header.get("$ACADVER"), "tolerance_file_units": tol, "style_info": style_info,
+               "encoding": LAST_ENCODING["encoding"], "encoding_how": LAST_ENCODING["how"]}
+    ps.encoding = LAST_ENCODING["encoding"]
+    ps.warnings = warnings
+    ps.order_sizes(size_list)
+    # duplicate name/size
+    seen = {}
+    for p in pieces:
+        key = (p.name.upper(), p.size)
+        seen[key] = seen.get(key, 0) + 1
+    for (nm, sz), c in seen.items():
+        if c > 1:
+            warnings.append("piece %s size %s appears %d times: rename the blocks or the 'Piece Name' texts" % (nm, sz, c))
+    if rul:
+        ps.rules = read_rul(rul, unit)["rules_mm"]
+    return ps
+
+
+def rescale(p, k):
+    q = p.transformed(lambda pt: (pt[0] * k, pt[1] * k))
+    q.block = p.block
+    q.warnings = p.warnings
+    return q
+
+
+def pieces_from_flat(items, layer_map, tol, warnings):
+    """Files without blocks: each closed outline on the boundary layer is a piece."""
+    for it in items:
+        it["code"] = classify_layer(it.get("layer", "0"), layer_map)
+    outlines = [it for it in items if it["type"] == "PL" and it["code"] == L_BOUNDARY]
+    if not outlines:
+        # no boundary layer: any closed polyline of significant area
+        outlines = [it for it in items if it["type"] == "PL" and (it["closed"] or (len(it["pts"]) > 2 and geom.dist(it["pts"][0], it["pts"][-1]) <= tol))]
+        if outlines:
+            warnings.append("no boundary layer found: closed outlines on any layer used as pieces, check the layer map")
+    polys = []
+    for it in outlines:
+        pts = it["pts"]
+        if it["closed"] or (len(pts) > 2 and geom.dist(pts[0], pts[-1]) <= tol):
+            polys.append(geom.dedupe(pts, tol * 0.01))
+    if not polys:
+        ch = chain([it["pts"] for it in outlines], tol)
+        polys = [geom.dedupe(c, tol * 0.01) for c in ch if len(c) > 2 and geom.dist(c[0], c[-1]) <= tol * 10]
+    polys = [p for p in polys if len(p) >= 3]
+    polys.sort(key=lambda c: -geom.area(c))
+    # keep outer outlines only
+    outer = []
+    for c in polys:
+        if any(geom.contains(o, c[0]) for o in outer):
+            continue
+        outer.append(c)
+    groups = {i: [] for i in range(len(outer))}
+    for it in items:
+        if it in outlines:
+            continue
+        ref = it.get("pt") or (it["pts"][0] if it.get("pts") else None)
+        if ref is None:
+            continue
+        host = None
+        for i, o in enumerate(outer):
+            if geom.contains(o, ref) or geom.project(o, ref)[2] <= tol * 20:
+                host = i
+                break
+        if host is not None:
+            groups[host].append(it)
+    out = []
+    for i, o in enumerate(outer):
+        its = [{"type": "PL", "layer": "1", "pts": o, "closed": True}] + groups[i]
+        for it in its[1:]:
+            if it.get("code") is not None:
+                it["layer"] = str(it["code"])
+        p, info, raw = build_piece(its, "PIECE%d" % (i + 1), None, tol, warnings)
+        if p:
+            out.append(p)
+    return out
+
+
+# ---------------------------------------------------------------- RUL grade rule tables
+def read_rul(path, file_unit=None):
+    """Parse an AAMA/ASTM .RUL grade rule table.
+
+    Values are deltas (dx, dy) of each size relative to the sample size (ASTM D6673).
+    Returns {"sizes", "sample", "unit", "rules": {id: {size: (dx, dy)}} in file units, "rules_mm"}.
+    """
+    text = open(path, "rb").read().decode("latin-1")
+    lines = [l.strip() for l in text.splitlines()]
+    info = {"sizes": [], "sample": "", "unit": file_unit or "mm", "rules": {}, "table": ""}
+    cur = None
+    buf = []
+
+    def flush():
+        if cur is None:
+            return
+        nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", " ".join(buf))]
+        pairs = list(zip(nums[0::2], nums[1::2]))
+        sizes = info["sizes"] or ["S%d" % (k + 1) for k in range(len(pairs))]
+        info["rules"][cur] = {sizes[k]: pairs[k] for k in range(min(len(sizes), len(pairs)))}
+
+    for l in lines:
+        u = l.upper()
+        if u.startswith("UNITS"):
+            v = l.split(":", 1)[-1].strip().upper()
+            info["unit"] = "in" if v.startswith("ENG") or v.startswith("INCH") else ("cm" if v == "CM" else "mm")
+        elif u.startswith("GRADE RULE TABLE"):
+            info["table"] = l.split(":", 1)[-1].strip()
+        elif u.startswith("SIZE LIST"):
+            info["sizes"] = l.split(":", 1)[-1].split()
+        elif u.startswith("SAMPLE SIZE") or u.startswith("BASE SIZE"):
+            info["sample"] = l.split(":", 1)[-1].strip()
+        elif u.startswith("NUMBER OF SIZES"):
+            info["n"] = int(re.findall(r"\d+", l)[0]) if re.findall(r"\d+", l) else None
+        elif u.startswith("RULE"):
+            flush()
+            m = re.findall(r"[-+]?\d+", l.split(":", 1)[-1])
+            cur = m[-1] if m else str(len(info["rules"]) + 1)
+            buf = []
+        elif u.startswith("END"):
+            flush()
+            cur = None
+            buf = []
+        elif cur is not None and l:
+            buf.append(l)
+    flush()
+    k = UNIT_MM[info["unit"]]
+    info["rules_mm"] = {rid: {s: (v[0] * k, v[1] * k) for s, v in r.items()} for rid, r in info["rules"].items()}
+    if info["sample"]:
+        for rid, r in info["rules"].items():
+            v = r.get(info["sample"])
+            if v and (abs(v[0]) > 1e-9 or abs(v[1]) > 1e-9):
+                info.setdefault("warnings", []).append(
+                    "rule %s: sample size delta is not 0,0: the table may be incremental (size to size), check" % rid)
+                break
+    return info
+
+
+def write_rul(path, sizes, sample, rules_mm, unit="mm", table="DATPM"):
+    k = UNIT_MM[unit]
+    nd = 4 if unit == "in" else 2
+    out = ["ASTM/D6673/10", "UNITS: %s" % ("ENGLISH" if unit == "in" else "METRIC"),
+           "GRADE RULE TABLE: %s" % table, "NUMBER OF SIZES: %d" % len(sizes),
+           "SIZE LIST: %s" % " ".join(sizes), "SAMPLE SIZE: %s" % sample]
+    for rid in sorted(rules_mm, key=lambda x: (int(x) if re.fullmatch(r"-?\d+", str(x)) else 10 ** 9, str(x))):
+        out.append("RULE: DELTA %s" % rid)
+        vals = []
+        for s in sizes:
+            dx, dy = rules_mm[rid].get(s, (0.0, 0.0))
+            vals.append(("%." + str(nd) + "f,%." + str(nd) + "f") % (dx / k, dy / k))
+        for i in range(0, len(vals), 6):
+            out.append(" ".join(vals[i:i + 6]))
+    out.append("END")
+    with open(path, "w", encoding="ascii", errors="replace", newline="\r\n") as f:
+        f.write("\n".join(out) + "\n")
+
+
+# ---------------------------------------------------------------- writer
+def _dxf_text_encoding(enc):
+    """Encoding used to write: the source code page if known, else ASCII (+ \\U+XXXX escapes)."""
+    if not enc or enc in ("utf-8", "latin-1"):
+        return "ascii"
+    try:
+        "a".encode(enc)
+        return enc
+    except LookupError:
+        return "ascii"
+
+
+def _escape_unencodable(err):
+    if isinstance(err, UnicodeEncodeError):
+        s = err.object[err.start:err.end]
+        return ("".join("\\U+%04X" % ord(ch) for ch in s), err.end)
+    raise err
+
+
+import codecs  # noqa: E402
+codecs.register_error("dxf_unicode", _escape_unencodable)
+
+
+class DxfWriter:
+    def __init__(self, unit="mm", encoding=None):
+        self.encoding = _dxf_text_encoding(encoding)
+        self.unit = unit
+        self.k = 1.0 / UNIT_MM[unit]
+        self.blocks = []
+        self.inserts = []
+        self.entities = []
+
+    def c(self, v):
+        return "%.4f" % (v * self.k)
+
+    @staticmethod
+    def pair(code, val):
+        return "%3d\n%s\n" % (code, val)
+
+    def line(self, layer, a, b):
+        return (self.pair(0, "LINE") + self.pair(8, layer) + self.pair(10, self.c(a[0])) + self.pair(20, self.c(a[1])) +
+                self.pair(30, "0.0") + self.pair(11, self.c(b[0])) + self.pair(21, self.c(b[1])) + self.pair(31, "0.0"))
+
+    def point(self, layer, p):
+        return self.pair(0, "POINT") + self.pair(8, layer) + self.pair(10, self.c(p[0])) + self.pair(20, self.c(p[1])) + self.pair(30, "0.0")
+
+    def text(self, layer, p, s, h=3.0):
+        s = str(s).replace("\n", " ")
+        return (self.pair(0, "TEXT") + self.pair(8, layer) + self.pair(10, self.c(p[0])) + self.pair(20, self.c(p[1])) +
+                self.pair(30, "0.0") + self.pair(40, self.c(h)) + self.pair(1, s))
+
+    def polyline(self, layer, pts, closed):
+        s = self.pair(0, "POLYLINE") + self.pair(8, layer) + self.pair(66, "1") + self.pair(10, "0.0") + self.pair(20, "0.0") + self.pair(30, "0.0") + self.pair(70, "1" if closed else "0")
+        for p in pts:
+            s += self.pair(0, "VERTEX") + self.pair(8, layer) + self.pair(10, self.c(p[0])) + self.pair(20, self.c(p[1])) + self.pair(30, "0.0")
+        s += self.pair(0, "SEQEND") + self.pair(8, layer)
+        return s
+
+    def piece_block(self, name, p, with_grade=False, notch_len=4.0):
+        body = ""
+        body += self.polyline("1", p.boundary, True)
+        for k, q in enumerate(p.boundary):
+            body += self.point("2" if k in p.turn else "3", q)
+        for n in p.notches:
+            code = {v: k for k, v in NOTCH_TYPES.items()}.get(n.get("type", "slit"), 4)
+            body += self.point(str(code), n["pt"])
+            # short slit pointing inside the piece
+            s, q, d, seg = geom.project(p.boundary, n["pt"])
+            a = p.boundary[seg]
+            b = p.boundary[(seg + 1) % len(p.boundary)]
+            L = geom.dist(a, b) or 1.0
+            nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
+            if geom.signed_area(p.boundary) < 0:
+                nx, ny = -nx, -ny
+            body += self.line(str(code), q, (q[0] + nx * notch_len, q[1] + ny * notch_len))
+        if p.grain:
+            body += self.line("7", p.grain[0], p.grain[1])
+        if p.mirror:
+            body += self.line("6", p.mirror[0], p.mirror[1])
+        for l, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)):
+            body += self.polyline("14", l, cl)
+        for l in p.internal:
+            body += self.polyline("8", l, False)
+        for l in p.cutouts:
+            body += self.polyline("11", l, True)
+        for d in p.drills:
+            body += self.point("13", d)
+        bb = geom.bbox(p.boundary)
+        cx, cy = (bb[0] + bb[2]) / 2, (bb[1] + bb[3]) / 2
+        h = max(3.0, min(8.0, (bb[3] - bb[1]) / 40))
+        lines = ["Piece Name: %s" % p.name, "Size: %s" % p.size]
+        if p.qty:
+            lines.append("Quantity: %s" % p.qty)
+        if p.material:
+            lines.append("Material: %s" % p.material)
+        if p.category:
+            lines.append("Category: %s" % p.category)
+        if p.rotation:
+            lines.append("Rotation: %s" % p.rotation)
+        for k2, ln in enumerate(lines):
+            body += self.text("1", (cx - 20 * h / 3, cy - k2 * h * 1.6), ln, h)
+        for a in p.annotations:
+            body += self.text("15", (cx - 20 * h / 3, cy - (len(lines) + 1) * h * 1.6), "Annotation: %s" % a, h)
+        if with_grade:
+            for k, rid in sorted(p.grade.items()):
+                body += self.text("1", p.boundary[k], "# %s" % rid, 1.0)
+            for n in p.notches:
+                if n.get("rule"):
+                    body += self.text("4", n["pt"], "# %s" % n["rule"], 1.0)
+        self.blocks.append((name, body))
+        return name
+
+    def add_insert(self, name, at):
+        self.inserts.append(self.pair(0, "INSERT") + self.pair(8, "1") + self.pair(2, name) +
+                            self.pair(10, self.c(at[0])) + self.pair(20, self.c(at[1])) + self.pair(30, "0.0"))
+
+    def add_text(self, p, s, h=5.0):
+        self.entities.append(self.text("1", p, s, h))
+
+    def save(self, path):
+        out = self.pair(0, "SECTION") + self.pair(2, "HEADER")
+        out += self.pair(9, "$ACADVER") + self.pair(1, "AC1009")
+        out += self.pair(9, "$INSUNITS") + self.pair(70, {"mm": "4", "cm": "5", "in": "1"}[self.unit])
+        out += self.pair(9, "$MEASUREMENT") + self.pair(70, "0" if self.unit == "in" else "1")
+        out += self.pair(9, "$DWGCODEPAGE") + self.pair(3, CODEPAGE_OF.get(self.encoding, "ANSI_1252"))
+        out += self.pair(0, "ENDSEC")
+        layers = ["1", "2", "3", "4", "6", "7", "8", "11", "13", "14", "15", "80", "81", "82", "83"]
+        out += self.pair(0, "SECTION") + self.pair(2, "TABLES")
+        out += self.pair(0, "TABLE") + self.pair(2, "LTYPE") + self.pair(70, "1")
+        out += self.pair(0, "LTYPE") + self.pair(2, "CONTINUOUS") + self.pair(70, "0") + self.pair(3, "Solid line") + self.pair(72, "65") + self.pair(73, "0") + self.pair(40, "0.0")
+        out += self.pair(0, "ENDTAB")
+        out += self.pair(0, "TABLE") + self.pair(2, "LAYER") + self.pair(70, str(len(layers) + 1))
+        for nm in ["0"] + layers:
+            out += self.pair(0, "LAYER") + self.pair(2, nm) + self.pair(70, "0") + self.pair(62, "7") + self.pair(6, "CONTINUOUS")
+        out += self.pair(0, "ENDTAB") + self.pair(0, "ENDSEC")
+        out += self.pair(0, "SECTION") + self.pair(2, "BLOCKS")
+        for name, body in self.blocks:
+            out += self.pair(0, "BLOCK") + self.pair(8, "0") + self.pair(2, name) + self.pair(70, "0") + self.pair(10, "0.0") + self.pair(20, "0.0") + self.pair(30, "0.0") + self.pair(3, name)
+            out += body
+            out += self.pair(0, "ENDBLK") + self.pair(8, "0")
+        out += self.pair(0, "ENDSEC")
+        out += self.pair(0, "SECTION") + self.pair(2, "ENTITIES")
+        out += "".join(self.entities) + "".join(self.inserts)
+        out += self.pair(0, "ENDSEC") + self.pair(0, "EOF")
+        with open(path, "w", encoding=self.encoding, errors="dxf_unicode", newline="\r\n") as f:
+            f.write(out)
+
+
+def block_name(piece, size, used):
+    base = re.sub(r"[^A-Za-z0-9_\-]", "_", "%s_%s" % (piece, size))[:31]
+    name = base
+    k = 2
+    while name in used:
+        name = "%s_%d" % (base[:28], k)
+        k += 1
+    used.add(name)
+    return name
+
+
+def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None, gap=50.0, encoding=None):
+    """Write pieces as an AAMA-style DXF: one block per piece and size, laid out in rows.
+
+    with_grade adds '# rule' texts at grade points (use with write_rul for base size + rule table).
+    """
+    w = DxfWriter(unit, encoding or getattr(ps, "encoding", None))
+    sizes = sizes or ps.sizes or sort_sizes(list({p.size for p in ps.pieces}))
+    w.add_text((0, -40), "Style Name: %s" % (style or ps.style or "STYLE"))
+    w.add_text((0, -50), "Sample Size: %s" % (ps.sample_size or (sizes[len(sizes) // 2] if sizes else "")))
+    w.add_text((0, -60), "Units: %s" % ("ENGLISH" if unit == "in" else "METRIC"))
+    if with_grade:
+        w.add_text((0, -70), "Grade Rule Table: %s" % (ps.grade_table or "DATPM"))
+    used = set()
+    y = 0.0
+    for name in ps.piece_names():
+        x = 0.0
+        row_h = 0.0
+        for s in sizes:
+            p = ps.get(name, s)
+            if p is None:
+                continue
+            bn = block_name(p.name, p.size, used)
+            w.piece_block(bn, p, with_grade=with_grade)
+            bb = geom.bbox(p.boundary)
+            w.add_insert(bn, (x - bb[0], y - bb[1]))
+            x += (bb[2] - bb[0]) + gap
+            row_h = max(row_h, bb[3] - bb[1])
+        y += row_h + gap
+    w.save(path)
+    return path
+
+
+# ---------------------------------------------------------------- graded output (sizes nested, never split)
+def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
+    """Write a graded pattern the way CAD systems exchange it: ONLY the base size, with a grade rule
+    number on every point, plus an ASTM .RUL table next to it (same name). The CAD system reads it
+    back as ONE piece per pattern with every size nested on it, as in the customer's original file.
+    A single-size set is written as it is.
+
+    Returns (rul path or None, [messages for pieces that cannot be written with rules]).
+    """
+    sizes = list(ps.sizes or sort_sizes(list({p.size for p in ps.pieces})))
+    if len(sizes) <= 1:
+        write_pattern(ps, path, unit=unit, style=style, encoding=encoding)
+        return None, []
+    base = str(base or ps.sample_size or sizes[len(sizes) // 2])
+    if base not in sizes:
+        base = sizes[len(sizes) // 2]
+    out = PatternSet()
+    out.style, out.sample_size, out.sizes = ps.style, base, [base]
+    out.encoding = getattr(ps, "encoding", None)
+    out.grade_table = getattr(ps, "grade_table", None) or "DATPM"
+    rules, fails, rid = {}, [], 0
+    for name in ps.piece_names():
+        b = ps.get(name, base)
+        if b is None:
+            fails.append("%s: no base size %s, the piece was not written" % (name, base))
+            continue
+        q = b.transformed(lambda t: t)
+        q.grade = {}
+        q.notches = [dict(n) for n in b.notches]
+        for n in q.notches:
+            n.pop("rule", None)
+        bad = [s for s in sizes if ps.get(name, s) is not None and len(ps.get(name, s).boundary) != len(b.boundary)]
+        missing = [s for s in sizes if ps.get(name, s) is None]
+        if bad:
+            fails.append("%s: sizes %s have a different number of points than the base %s, so they cannot be "
+                         "written as grade rules; only the base size was written for this piece. Fix the point "
+                         "count in the CAD system" % (name, ", ".join(bad), base))
+        elif missing:
+            fails.append("%s: sizes %s are missing; they are graded 0 (same as the base)" % (name, ", ".join(missing)))
+        if not bad:
+            for k in range(len(b.boundary)):
+                rid += 1
+                q.grade[k] = str(rid)
+                rules[str(rid)] = {}
+                for s in sizes:
+                    p = ps.get(name, s)
+                    rules[str(rid)][s] = ((p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
+                                          if p is not None else (0.0, 0.0))
+            # notches: own rule when every size has the same notches, else the CAD keeps them on the line
+            if all(ps.get(name, s) is None or len(ps.get(name, s).notches) == len(b.notches) for s in sizes):
+                for j, n in enumerate(q.notches):
+                    rid += 1
+                    n["rule"] = str(rid)
+                    rules[str(rid)] = {}
+                    for s in sizes:
+                        p = ps.get(name, s)
+                        pt = p.notches[j]["pt"] if p is not None else b.notches[j]["pt"]
+                        rules[str(rid)][s] = (pt[0] - b.notches[j]["pt"][0], pt[1] - b.notches[j]["pt"][1])
+        out.pieces.append(q)
+    write_pattern(out, path, unit=unit, sizes=[base], with_grade=True, style=style, encoding=encoding)
+    rul = os.path.splitext(path)[0] + ".rul"
+    write_rul(rul, sizes, base, rules, unit, out.grade_table)
+    return rul, fails
+
+
+def sibling_rul(path):
+    """The .rul file next to a DXF with the same name (any letter case), or None."""
+    stem = os.path.splitext(os.path.basename(path))[0].lower()
+    d = os.path.dirname(os.path.abspath(path))
+    try:
+        for f in os.listdir(d):
+            if f.lower() == stem + ".rul":
+                return os.path.join(d, f)
+    except OSError:
+        pass
+    return None
+
+
+def read_graded(path, rul=None, **kw):
+    """Read a pattern; a base-size DXF with a grade rule table (given, or <name>.rul next to it) is
+    expanded into every size of the table, the way the CAD system shows it (sizes nested on one piece)."""
+    ps = read_pattern(path, rul=rul, **kw)
+    rul = rul or sibling_rul(path)
+    if rul and len(ps.sizes) <= 1 and any(p.grade for p in ps.pieces):
+        import grade  # here: grade imports this module
+        info = read_rul(rul, kw.get("units") or ps.source_unit)
+        if len(info["sizes"]) > 1:
+            out = grade.expand_rul(ps, info["rules_mm"], info["sizes"], info["sample"] or ps.sample_size)
+            out.meta = dict(ps.meta, rul=rul)
+            out.source_unit, out.units_note, out.encoding = ps.source_unit, ps.units_note, getattr(ps, "encoding", None)
+            out.grade_table = info.get("table") or getattr(ps, "grade_table", None)
+            out.warnings = list(ps.warnings) + list(out.warnings)
+            return out
+    return ps

@@ -1,0 +1,322 @@
+{
+ "_readme": "Mau map do POM cho quan. QT = FRONT, QS = BACK. Dien idx diem, doi ma spec, chinh 'minus' neu co ly/xep o cap. Dac ta: references/pom-map-format.md",
+ "unit": "cm",
+ "frame": "grain",
+ "base_size": "32",
+ "pattern_tolerance": 0.2,
+ "seam_tolerance": 0.1,
+ "shrinkage": {
+  "warp": 0,
+  "weft": 0,
+  "method": "multiply"
+ },
+ "points": {
+  "FRONT": {
+   "CF_WAIST": {
+    "vertex": null
+   },
+   "SIDE_WAIST": {
+    "vertex": null
+   },
+   "RISE_MID": {
+    "vertex": null
+   },
+   "CROTCH": {
+    "vertex": null
+   },
+   "HEM_IN": {
+    "vertex": null
+   },
+   "HEM_OUT": {
+    "vertex": null
+   }
+  },
+  "BACK": {
+   "CB_WAIST": {
+    "vertex": null
+   },
+   "SIDE_WAIST": {
+    "vertex": null
+   },
+   "RISE_MID": {
+    "vertex": null
+   },
+   "CROTCH": {
+    "vertex": null
+   },
+   "HEM_IN": {
+    "vertex": null
+   },
+   "HEM_OUT": {
+    "vertex": null
+   }
+  },
+  "WAISTBAND": {
+   "END_L": {
+    "vertex": null
+   },
+   "END_R": {
+    "vertex": null
+   },
+   "TOP_L": {
+    "vertex": null
+   }
+  }
+ },
+ "poms": {
+  "WAIST": {
+   "spec": "WAIST",
+   "desc": "1/2 Waist relaxed (on waistband)",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dx",
+     "piece": "WAISTBAND",
+     "from": "END_L",
+     "to": "END_R",
+     "line": "sew",
+     "factor": 0.5
+    }
+   ]
+  },
+  "HIP": {
+   "spec": "HIP",
+   "desc": "1/2 Hip 18 cm below waist (without band)",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "width",
+     "piece": "FRONT",
+     "at": "CF_WAIST",
+     "dy": -18,
+     "line": "sew"
+    },
+    {
+     "op": "width",
+     "piece": "BACK",
+     "at": "CB_WAIST",
+     "dy": -18,
+     "line": "sew"
+    }
+   ]
+  },
+  "FRONT_RISE": {
+   "spec": "FRONT_RISE",
+   "desc": "Front rise incl. waistband",
+   "dir": "warp",
+   "note": "co tinh cap: cong them cao cap",
+   "terms": [
+    {
+     "op": "path",
+     "piece": "FRONT",
+     "from": "CF_WAIST",
+     "to": "CROTCH",
+     "via": "RISE_MID",
+     "line": "sew"
+    },
+    {
+     "op": "dy",
+     "piece": "WAISTBAND",
+     "from": "END_L",
+     "to": "TOP_L",
+     "line": "sew"
+    }
+   ]
+  },
+  "BACK_RISE": {
+   "spec": "BACK_RISE",
+   "desc": "Back rise incl. waistband",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "path",
+     "piece": "BACK",
+     "from": "CB_WAIST",
+     "to": "CROTCH",
+     "via": "RISE_MID",
+     "line": "sew"
+    },
+    {
+     "op": "dy",
+     "piece": "WAISTBAND",
+     "from": "END_L",
+     "to": "TOP_L",
+     "line": "sew"
+    }
+   ]
+  },
+  "THIGH": {
+   "spec": "THIGH",
+   "desc": "1/2 Thigh 2.5 cm below crotch",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "width",
+     "piece": "FRONT",
+     "at": "CROTCH",
+     "dy": -2.5,
+     "line": "sew"
+    },
+    {
+     "op": "width",
+     "piece": "BACK",
+     "at": "CROTCH",
+     "dy": -2.5,
+     "line": "sew"
+    }
+   ]
+  },
+  "KNEE": {
+   "spec": "KNEE",
+   "desc": "1/2 Knee 33 cm below crotch",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "width",
+     "piece": "FRONT",
+     "at": "CROTCH",
+     "dy": -33,
+     "line": "sew"
+    },
+    {
+     "op": "width",
+     "piece": "BACK",
+     "at": "CROTCH",
+     "dy": -33,
+     "line": "sew"
+    }
+   ]
+  },
+  "LEG_OPENING": {
+   "spec": "LEG_OPENING",
+   "desc": "1/2 Leg opening",
+   "dir": "weft",
+   "terms": [
+    {
+     "op": "dist",
+     "piece": "FRONT",
+     "from": "HEM_IN",
+     "to": "HEM_OUT",
+     "line": "sew"
+    },
+    {
+     "op": "dist",
+     "piece": "BACK",
+     "from": "HEM_IN",
+     "to": "HEM_OUT",
+     "line": "sew"
+    }
+   ]
+  },
+  "INSEAM": {
+   "spec": "INSEAM",
+   "desc": "Inseam",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "path",
+     "piece": "FRONT",
+     "from": "CROTCH",
+     "to": "HEM_IN",
+     "dir": "short",
+     "line": "sew"
+    }
+   ]
+  },
+  "OUTSEAM": {
+   "spec": "OUTSEAM",
+   "desc": "Outseam incl. waistband",
+   "dir": "warp",
+   "terms": [
+    {
+     "op": "path",
+     "piece": "FRONT",
+     "from": "SIDE_WAIST",
+     "to": "HEM_OUT",
+     "dir": "short",
+     "line": "sew"
+    },
+    {
+     "op": "dy",
+     "piece": "WAISTBAND",
+     "from": "END_L",
+     "to": "TOP_L",
+     "line": "sew"
+    }
+   ]
+  }
+ },
+ "seams": [
+  {
+   "name": "Side seam F/B",
+   "a": {
+    "piece": "FRONT",
+    "from": "SIDE_WAIST",
+    "to": "HEM_OUT",
+    "dir": "short",
+    "line": "sew"
+   },
+   "b": {
+    "piece": "BACK",
+    "from": "SIDE_WAIST",
+    "to": "HEM_OUT",
+    "dir": "short",
+    "line": "sew"
+   },
+   "ease": 0,
+   "tol": 0.1
+  },
+  {
+   "name": "Inseam F/B",
+   "a": {
+    "piece": "BACK",
+    "from": "CROTCH",
+    "to": "HEM_IN",
+    "dir": "short",
+    "line": "sew"
+   },
+   "b": {
+    "piece": "FRONT",
+    "from": "CROTCH",
+    "to": "HEM_IN",
+    "dir": "short",
+    "line": "sew"
+   },
+   "ease": 0.3,
+   "tol": 0.2,
+   "note": "giang sau ngan hon/dai hon tuy quy dinh: sua ease"
+  },
+  {
+   "name": "Waist F+B / waistband",
+   "a": {
+    "terms": [
+     {
+      "piece": "FRONT",
+      "from": "CF_WAIST",
+      "to": "SIDE_WAIST",
+      "dir": "short",
+      "line": "sew"
+     },
+     {
+      "piece": "BACK",
+      "from": "CB_WAIST",
+      "to": "SIDE_WAIST",
+      "dir": "short",
+      "line": "sew"
+     }
+    ]
+   },
+   "b": {
+    "piece": "WAISTBAND",
+    "from": "END_L",
+    "to": "END_R",
+    "dir": "short",
+    "line": "sew",
+    "factor": 0.5
+   },
+   "ease": 0,
+   "tol": 0.3,
+   "notches": false
+  }
+ ]
+}

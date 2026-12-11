@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "dat-pattern-making",
+  "description": "Kiểm tra rập sản xuất theo thông số khách hàng và nhảy size (DXF AAMA/ASTM, RUL, spec sheet).",
+  "owner": {
+    "name": "Dat-PatternMaking contributors"
+  },
+  "plugins": [
+    {
+      "name": "dat-pattern-making",
+      "description": "Pattern QA against customer specs, seam walking, grading from spec increments, AAMA DXF + RUL export, Excel reports.",
+      "source": "./",
+      "category": "productivity"
+    }
+  ]
+}
