@@ -116,22 +116,13 @@ Tham số chung: `factor` (mặc định 1), `minus` (đơn vị map, trừ trư
 - Kiểm tra: `a − b − ease` trong khoảng ±`tol`. `ease` là một số hoặc giá trị theo size.
 - `notches` (mặc định true): so số bấm và khoảng cách từ đầu đường may tới từng bấm trên hai cạnh; `notch_ease` là phần cử động dự kiến dồn trước mỗi bấm. Với cạnh ghép nhiều đoạn (`terms`), không so bấm: đặt `"notches": false`.
 
-## Hiệu chỉnh tự động (`fit`, tuỳ chọn)
+## Nhảy size: điểm đứng yên và POM không điều khiển
 
 ```json
-"fit": {"move": {"FRONT": {"UA": "xy"}}, "lock": {"BACK": {"UA": "x"}}, "weight": {"BACK": {"SP": 10}}}
+"zero": {"FRONT": "CF_HEM", "BACK": "CB_HEM"}
 ```
 
-Chọn điểm nào được `fix`/`grade` dời, khoá trục, hoặc tăng độ cứng. Trong một POM hoặc seam, `"fit": false` để không dùng nó làm mục tiêu. Chi tiết: `auto-correction.md`.
-
-## File sửa điểm (`adjust --moves`)
-
-```json
-{"unit": "cm", "frame": "grain", "keep_turns": true,
- "moves": [
-   {"piece": "FRONT", "sizes": ["L", "XL"], "point": "UA", "dx": -0.3, "dy": 0},
-   {"piece": "BACK", "sizes": "all", "point": "SNP", "dx": 0, "dy": 0.2}
- ]}
-```
-
-Điểm phải là đỉnh đường cắt. Các điểm góc khác đứng yên (`keep_turns`). Điểm cong giữa hai góc và đường may dời theo tỷ lệ. Bấm trượt theo đường viền. Sau khi sửa, `adjust --spec ... --map ...` tự chạy lại toàn bộ kiểm tra.
+- `zero`: điểm đứng yên của từng chi tiết khi nhảy size (thường là điểm gập ở lai hoặc giữa thân). Không khai báo thì engine chọn điểm góc thấp nhất trên cạnh gập. Chỉ ảnh hưởng vị trí của các size khi chồng lên nhau, không ảnh hưởng thông số.
+- Trong một POM hoặc seam, `"grade": false` để `grade` không dùng nó làm mục tiêu (vẫn đo và báo cáo). Dùng cho POM tham khảo hoặc POM khách ghi sai.
+- Mọi cặp cạnh may với nhau nên có trong `seams`: khi nhảy size, engine giữ chênh lệch của hai cạnh bằng size gốc cộng thay đổi của `ease`.
+- Mọi điểm góc (điểm `turn`) và mọi điểm có tên trong map đều là điểm điều khiển. Điểm cong giữa hai điểm điều khiển đi theo, giữ dáng đường cong của size gốc.

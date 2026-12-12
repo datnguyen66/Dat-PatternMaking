@@ -8,16 +8,19 @@
 | `tee_base_M.dxf` | chỉ size gốc M, dùng để thử nhảy size |
 | `spec.csv` | bảng thông số khách hàng (cm), 10 POM, có dung sai |
 | `pom_map.json` | cách đo từng POM trên rập, và 3 cặp đường may (sườn, vai, đầu tay/vòng nách với cử động theo size) |
-| `grade_rules.json` | quy tắc nhảy viết theo mã POM của bảng thông số, điểm gốc tại lai giữa |
 
 Đường may: 1 cm, lai 2 cm, đường gập 0. Các file này được sinh bằng `tests/make_example.py`.
 
 Chạy từ thư mục skill:
 
 ```bash
-python scripts/datpm.py check examples/basic-tee/tee_graded.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --nest --out out/check
-python scripts/datpm.py grade examples/basic-tee/tee_base_M.dxf --rules examples/basic-tee/grade_rules.json --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/grade
+python scripts/datpm.py check examples/basic-tee/tee_graded.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/check
+python scripts/datpm.py review examples/basic-tee/tee_base_M.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/tee
+python scripts/datpm.py grade examples/basic-tee/tee_base_M.dxf --spec examples/basic-tee/spec.csv --map examples/basic-tee/pom_map.json --out out/tee
+python scripts/datpm.py rename examples/basic-tee/tee_base_M.dxf --out out/tee
 ```
+
+Lệnh `grade` nhảy S, L, XL từ size gốc M theo `spec.csv` và ghi `out/tee/tee_base_M_DATPM.dxf` + `.rul`. `review`, `grade`, `rename` dùng chung thư mục `out/tee`.
 
 Kết quả mong đợi: `Verdict: PASS`. Có một cảnh báo về bảng thông số: vòng nách tăng 1,6 cm ở bước L→XL, khác các bước còn lại. Đó là do size break, không phải lỗi gõ.
 

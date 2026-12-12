@@ -68,11 +68,11 @@ END
 ```
 
 - Mỗi quy tắc liệt kê (dx, dy) cho từng size theo `SIZE LIST`, **so với size gốc** (size gốc = 0,0). METRIC: mm, 2 chữ số thập phân. ENGLISH: inch, 4 chữ số thập phân.
-- Một số hệ CAD xuất quy tắc **theo từng bước** (size → size kế tiếp). Engine cảnh báo khi chênh lệch của size gốc khác 0,0. Nếu nghi ngờ, so với một size đã biết bằng `expand` rồi `check`.
+- Một số hệ CAD xuất quy tắc **theo từng bước** (size → size kế tiếp). Engine cảnh báo khi chênh lệch của size gốc khác 0,0. Nếu nghi ngờ, đo bằng `check` rồi so với bảng thông số.
 
 Hai kiểu giao rập đã nhảy:
 1. **Graded nest / all sizes:** mọi size, mỗi size một block có `Size:`. Đọc trực tiếp, không cần RUL. Dễ kiểm tra nhất.
-2. **Base + RUL:** size gốc có điểm `# n` + file RUL. Dùng `datpm.py expand` hoặc `check --rul`.
+2. **Base + RUL:** size gốc có điểm `# n` + file RUL. Đặt `.rul` cùng tên cạnh `.dxf`: mọi lệnh tự dựng đủ size (hoặc `--rul file.rul`). `grade` ghi rập ra kiểu này; nếu khách gửi kiểu này thì rập xuất ra là chính file của khách (DXF giữ nguyên, RUL giữ tiêu đề, số hiệu và cách ghi số), chỉ đổi số của quy tắc cần chỉnh.
 
 ## Đơn vị
 

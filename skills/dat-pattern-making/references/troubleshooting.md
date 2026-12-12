@@ -17,15 +17,16 @@
 | `vertex count differs from base, point matched by position` | các size có số điểm khác nhau (vẽ tay từng size, hoặc CAD thêm điểm) | dùng `rule` hoặc `extreme`, kiểm tra điểm trên SVG từng size |
 | `notch count differs` | thiếu/thừa bấm ở một size | sửa trong CAD |
 | Đi đường may lệch nhỏ (< 0,5 mm) ở mọi size | đường cong được xấp xỉ khác nhau ở hai mảnh | bình thường; đặt `tol` 0,1 cm |
-| Grading `unknown name` | mã POM trong rule không có trong spec | `datpm.py spec` để xem mã; mã có khoảng trắng dùng dạng `P_101` |
-| Đường cong size xa bị méo | nội suy tỷ lệ từ size gốc quá xa | thêm điểm có rule ở giữa đường cong |
-| Excel không mở `report.xlsx` | (hiếm) | dùng các file `.csv` (UTF-8 BOM) |
+| Excel không mở `BAO_CAO_KIEM_TRA.xlsx` | (hiếm) | dùng `BAO_CAO_KIEM_TRA.md` |
 | Spec đọc nhầm dòng tiêu đề | có dòng số phía trên | `--header-row N` hoặc `--sizes` |
 | Spec `.xls` | Excel 97 | lưu lại thành `.xlsx` |
 | Tên chi tiết thành `Ç°Æ¬`, `ºóÆ¬`, `Ðä×Ó` | tên tiếng Trung (前片, 后片, 袖子) mã GBK bị đọc như bảng mã châu Âu | engine tự giải mã lại và đổi sang tiếng Việt không dấu: `THANTRUOC`, `THANSAU`, `TAY`; nếu vẫn sai: `--encoding gbk` |
-| `no Vietnamese for 奇 怪` | chữ chưa có trong từ điển tên chi tiết | thêm vào file JSON (mẫu `templates/piece-names.example.json`) rồi chạy với `--name-map file.json`; hoặc `--keep-names` |
-| Đường các size cắt chéo nhau trong bộ nhảy, góc bị gãy | rập gốc có điểm trùng, gai, vòng tự cắt; hoặc điểm góc không có quy tắc | `repair` (hoặc `grade` tự làm sạch); cho mọi điểm góc một quy tắc |
-| Nhảy size xong mọi size lệch cùng một giá trị | size gốc lệch thông số | `review` để xem đề xuất; khi người dùng đồng ý: `grade --fit --fix-base` hoặc `fix --confirm --fix-base`; báo khách rập gốc sai |
-| `map: FRONT.SNP: vertex 15 is now 13` | điểm bị bỏ khi làm sạch | bình thường, map tự đánh số lại; viết map mới theo `repaired.dxf` |
-| `cannot be reached` khi hiệu chỉnh | không điểm nào được phép dời làm đổi POM đó, hoặc map đo sai | xem khối `fit`, kiểm tra định nghĩa POM |
-| Một điểm dời tới `--max-move` | map đo sai (nửa/cả vòng, sai điểm) hoặc sai đơn vị | sửa map/đơn vị trước, đừng nới `--max-move` |
+| `no Vietnamese for 奇 怪` | chữ chưa có trong từ điển tên chi tiết | thêm vào file JSON (mẫu `templates/piece-names.example.json`) rồi `rename --name-map file.json` |
+| `grade` dừng, báo "CHƯA NHẢY SIZE" | kiểm tra trước khi nhảy còn LỖI (gai, tự cắt, POM không đo được) | sửa rập trong CAD hoặc sửa map; `--force` chỉ khi người dùng đồng ý |
+| Mở trong Optitex/Gerber chỉ thấy size gốc | CAD chưa đọc file `.rul` (khác tên, khác thư mục, hoặc định dạng RUL mà CAD không đọc) | để `.dxf` và `.rul` cùng tên, cùng thư mục; khi import chọn AAMA/ASTM kèm RUL. Rập khách có RUL thì skill ghi đúng định dạng của khách; rập không có RUL thì ghi ASTM D6673: gửi một file DXF + RUL mẫu mà CAD đọc được để đối chiếu |
+| `grade` chỉnh nhiều quy tắc RUL nhỏ dưới 0,5 mm | đường may (nách/đầu tay) lệch nhẹ vì RUL chỉ có quy tắc ở điểm góc | bình thường; muốn giữ nguyên hẳn thì nới `tol` của đường may đó hoặc `"grade": false` |
+| Mọi size lệch cùng một giá trị sau khi nhảy | size gốc lệch thông số; engine giữ nguyên size gốc | báo khách rập gốc sai; sửa size gốc trong CAD rồi nhảy lại |
+| Chi tiết không đổi khi nhảy | chi tiết không có POM và không có đường may nối với chi tiết đã nhảy | thêm POM hoặc `seams` vào map |
+| "chưa đạt" ở size xa (2XL, 3XL) | bảng thông số nhảy không đều, hoặc POM chồng chéo mâu thuẫn | xem bước nhảy trong bảng thông số; đặt `"grade": false` cho POM tham khảo |
+| Góc đổi > 8° (LỖI dáng) | POM kéo một điểm góc ngược chiều nhau, hoặc thiếu điểm góc giữa đường cong dài | xem map; đánh dấu thêm điểm có tên ở giữa đường cong |
+| `rập khác đã có trong thư mục này` | `out` đang làm việc với một rập khác | `--out thu_muc_khac`, hoặc `--new` để bắt đầu lại |

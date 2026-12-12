@@ -238,38 +238,6 @@ def write_all(out):
     }
     with open(os.path.join(out, "pom_map.json"), "w", encoding="utf-8") as f:
         json.dump(pmap, f, ensure_ascii=False, indent=1)
-    rules = {
-        "name": "BASIC-TEE",
-        "unit": "cm",
-        "base": "M",
-        "sizes": SIZES,
-        "frame": "grain",
-        "vars": {"AD": [0.5, 0.5, 0.75], "CH": [0.25, 0.25, 0.35]},
-        "pieces": {
-            "FRONT": {"rules": {
-                "CF_HEM": {"dx": 0, "dy": 0},
-                "SIDE_HEM": {"dx": "F/2", "dy": 0},
-                "UA": {"dx": "A/2", "dy": "B - AD"},
-                "SP": {"dx": "C/2", "dy": "B"},
-                "SNP": {"dx": "D/2", "dy": "B"},
-                "CF_NECK": {"dx": 0, "dy": "B - E"}}},
-            "BACK": {"rules": {
-                "CF_HEM": {"dx": 0, "dy": 0},
-                "SIDE_HEM": {"dx": "F/2", "dy": 0},
-                "UA": {"dx": "A/2", "dy": "B - AD"},
-                "SP": {"dx": "C/2", "dy": "B"},
-                "SNP": {"dx": "D/2", "dy": "B"},
-                "CF_NECK": {"dx": 0, "dy": "B"}}},
-            "SLEEVE": {"rules": {
-                "HEM_L": {"dx": "-J", "dy": 0},
-                "HEM_R": {"dx": "J", "dy": 0},
-                "UA_R": {"dx": "I", "dy": "H - CH"},
-                "CAP_TOP": {"dx": 0, "dy": "H"},
-                "UA_L": {"dx": "-I", "dy": "H - CH"}}},
-        },
-    }
-    with open(os.path.join(out, "grade_rules.json"), "w", encoding="utf-8") as f:
-        json.dump(rules, f, ensure_ascii=False, indent=1)
     return ps
 
 

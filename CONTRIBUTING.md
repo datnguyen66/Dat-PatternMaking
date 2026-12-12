@@ -14,7 +14,7 @@ Skill này mạnh lên nhờ file thật từ nhà máy: mỗi hệ CAD xuất D
 | DXF từ một hệ CAD mà engine đọc sai (sai đơn vị, thiếu mảnh, sai size, bấm lệch) | đoạn DXF rút gọn + kết quả `inspect` + đúng ra phải thế nào | issue, nhãn `dxf` |
 | Bảng thông số engine đọc sai cột/dòng | file CSV mẫu đã xoá dữ liệu khách, giữ nguyên bố cục | issue, nhãn `spec` |
 | Map đo POM cho một loại sản phẩm (sơ mi, jeans, áo khoác, đồ lót…) | `templates/pom-map-<loại>.template.json` | pull request |
-| Quy tắc nhảy mẫu cho một loại sản phẩm | `templates/grade-rules-<loại>.template.json` + giải thích trong `references/grading.md` | pull request |
+| Map đo mẫu cho một loại sản phẩm | `templates/pom-map-<loại>.template.json` + giải thích trong `references/pom-measuring.md` | pull request |
 | Số liệu tham khảo (dung sai, cử động) có nguồn | sửa `references/*.md`, thêm nguồn vào `CREDITS.md` | pull request |
 | Sửa lỗi / tính năng engine | code + test | pull request |
 
@@ -26,7 +26,7 @@ Skill này mạnh lên nhờ file thật từ nhà máy: mỗi hệ CAD xuất D
   ```bash
   python skills/dat-pattern-making/scripts/datpm.py selftest
   ```
-- Không đổi ý nghĩa các khoá JSON hiện có (map, rules, moves). Thêm khoá mới với giá trị mặc định giữ hành vi cũ.
+- Không đổi ý nghĩa các khoá JSON hiện có (map, spec). Thêm khoá mới với giá trị mặc định giữ hành vi cũ.
 - Cập nhật tài liệu (`SKILL.md`, `references/`) cùng lúc với code.
 - Nếu đổi `tests/make_example.py`, chạy lại nó để cập nhật `examples/basic-tee/`.
 

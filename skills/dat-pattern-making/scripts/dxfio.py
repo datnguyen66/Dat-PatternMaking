@@ -1096,3 +1096,327 @@ def read_graded(path, rul=None, **kw):
             out.warnings = list(ps.warnings) + list(out.warnings)
             return out
     return ps
+
+
+# ---------------------------------------------------------------- write in the customer's own format
+_NUM = r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?"
+
+
+def _rul_layout(path):
+    """The customer's RUL file cut into header lines, rule blocks and tail, with its number format."""
+    raw = open(path, "rb").read().decode("latin-1")
+    nl = "\r\n" if "\r\n" in raw else "\n"
+    head, blocks, tail = [], [], []
+    cur = None
+    for l in raw.splitlines():
+        u = l.strip().upper()
+        if cur == "tail":
+            tail.append(l)
+        elif u.startswith("RULE"):
+            m = re.findall(r"[-+]?\d+", l.split(":", 1)[-1])
+            cur = {"head": l, "rid": m[-1] if m else str(len(blocks) + 1), "vals": []}
+            blocks.append(cur)
+        elif u.startswith("END") and blocks:
+            tail.append(l)
+            cur = "tail"
+        elif cur is None:
+            head.append(l)
+        else:
+            cur["vals"].append(l)
+    fmt = {"dec": 2, "inner": ",", "outer": " ", "indent": "", "per_line": 0}
+    for b in blocks:
+        for l in b["vals"]:
+            ms = list(re.finditer(r"(%s)(\s*,\s*)(%s)" % (_NUM, _NUM), l))
+            if not ms:
+                continue
+            tok = ms[0].group(1)
+            fmt["dec"] = len(tok.split(".")[1]) if "." in tok else 0
+            fmt["inner"] = ms[0].group(2)
+            fmt["indent"] = l[:ms[0].start()]
+            if len(ms) > 1:
+                fmt["outer"] = l[ms[0].end():ms[1].start()]
+            break
+        else:
+            continue
+        break
+    multi = [b for b in blocks if len([l for l in b["vals"] if l.strip()]) > 1]
+    if multi:
+        fmt["per_line"] = max(len(re.findall(r"%s\s*,\s*%s" % (_NUM, _NUM), multi[0]["vals"][0])), 1)
+    return {"nl": nl, "head": head, "blocks": blocks, "tail": tail or ["END"], "fmt": fmt}
+
+
+def _rul_lines(vals, fmt):
+    """Value lines of one rule, [(dx, dy) per size] in file units, written the customer's way."""
+    d = fmt["dec"]
+    one = lambda v: "%.*f" % (d, 0.0 if abs(round(v, d)) < 0.5 * 10 ** -d else v)
+    pairs = ["%s%s%s" % (one(a), fmt["inner"], one(b)) for a, b in vals]
+    k = fmt["per_line"] or len(pairs) or 1
+    return [fmt["indent"] + fmt["outer"].join(pairs[i:i + k]) for i in range(0, len(pairs), k)] or [fmt["indent"]]
+
+
+def rewrite_rul(template, out, sizes, rules, keep_sizes):
+    """Write `out` as a copy of the customer's RUL `template`: same header, same rule numbers, same
+    number format; only the values of the rules in `rules` ({rid: {size: (dx, dy)}}, FILE units)
+    that really changed are rewritten, new rule numbers are added at the end. keep_sizes: the size
+    list is the template's (else the SIZE LIST / NUMBER OF SIZES lines are rewritten)."""
+    L = _rul_layout(template)
+    fmt = L["fmt"]
+    tol = 0.5 * 10 ** -fmt["dec"] + 1e-9
+    lines = []
+    for l in L["head"]:
+        u = l.strip().upper()
+        if not keep_sizes and u.startswith("NUMBER OF SIZES"):
+            l = l.split(":", 1)[0] + ": %d" % len(sizes)
+        elif not keep_sizes and u.startswith("SIZE LIST"):
+            l = l.split(":", 1)[0] + ": " + " ".join(sizes)
+        lines.append(l)
+    seen = set()
+    for b in L["blocks"]:
+        rid = b["rid"]
+        seen.add(rid)
+        old = [float(x) for x in re.findall(_NUM, " ".join(b["vals"]))]
+        new = rules.get(rid)
+        if new is None and keep_sizes:
+            lines += [b["head"]] + b["vals"]
+            continue
+        if new is None:     # a rule no point uses: carried on as it is, a new size repeats the nearest one
+            tsz = next((l.split(":", 1)[-1].split() for l in L["head"] if l.strip().upper().startswith("SIZE LIST")), [])
+            have = {t: (old[2 * i], old[2 * i + 1]) for i, t in enumerate(tsz) if 2 * i + 1 < len(old)}
+            new = {}
+            for i, sz in enumerate(sizes):
+                near = sorted((abs(i - j), sizes[j]) for j in range(len(sizes)) if sizes[j] in have)
+                new[sz] = have[near[0][1]] if near else (0.0, 0.0)
+        vals = [new.get(s) for s in sizes]
+        if keep_sizes and len(old) == 2 * len(sizes) and all(
+                v is None or (abs(v[0] - old[2 * i]) <= tol and abs(v[1] - old[2 * i + 1]) <= tol) for i, v in enumerate(vals)):
+            lines += [b["head"]] + b["vals"]
+            continue
+        lines.append(b["head"])
+        lines += _rul_lines([v if v is not None else (0.0, 0.0) for v in vals], fmt)
+    proto = L["blocks"][0]["head"] if L["blocks"] else "RULE: DELTA 1"
+    for rid in sorted((r for r in rules if r not in seen), key=lambda r: (len(r), r)):
+        m = list(re.finditer(r"[-+]?\d+", proto))
+        lines.append(proto[:m[-1].start()] + rid + proto[m[-1].end():] if m else "RULE: DELTA %s" % rid)
+        lines += _rul_lines([rules[rid].get(s, (0.0, 0.0)) for s in sizes], fmt)
+    lines += L["tail"]
+    with open(out, "wb") as f:
+        f.write((L["nl"].join(lines) + L["nl"]).encode("latin-1", errors="replace"))
+    return fmt
+
+
+def _dxf_scan(raw):
+    """Pairs of a DXF text with what the patcher needs: text entities with their block and place."""
+    lines = raw.splitlines(keepends=True)
+    n = len(lines) // 2
+    ents, endblk = [], {}
+    section, block, cur, prev = None, None, None, (None, None)
+    for i in range(n):
+        c = lines[2 * i].strip()
+        v = lines[2 * i + 1].rstrip("\r\n")
+        if c == "0":
+            if cur is not None:
+                cur["end"] = i
+                ents.append(cur)
+            cur = None
+            vs = v.strip()
+            if vs == "ENDBLK":
+                endblk[block] = i
+                block = None
+            elif vs not in ("SECTION", "ENDSEC", "EOF"):
+                cur = {"type": vs, "start": i, "block": block, "section": section, "x": None, "y": None, "text": [], "name": None}
+        elif c == "2" and prev == ("0", "SECTION"):
+            section = v.strip()
+        elif cur is not None:
+            if c == "2" and cur["type"] == "BLOCK" and cur["name"] is None:
+                cur["name"] = v.strip()
+                block = v.strip()
+                cur["block"] = block
+            elif c == "2" and cur["type"] == "INSERT":
+                cur["name"] = v.strip()
+                cur["name_line"] = 2 * i + 1
+            elif c == "10" and cur["x"] is None:
+                cur["x"] = float(v)
+            elif c == "20" and cur["y"] is None:
+                cur["y"] = float(v)
+            elif c in ("1", "3") and cur["type"] in ("TEXT", "MTEXT", "ATTRIB", "ATTDEF"):
+                cur["text"].append(2 * i + 1)
+        prev = (c, v.strip())
+    if cur is not None:
+        cur["end"] = n
+        ents.append(cur)
+    return lines, ents, endblk
+
+
+def patch_dxf(template, out, relabel, add, rename, encoding=None):
+    """Copy the customer's DXF to `out`, changing only text: grade rule labels '# n' (relabel:
+    [(block, (x, y) file units, old rid, new rid)]), new rule labels cloned from an existing one
+    (add: [(block, (x, y), rid)]) and piece names (rename: {block: new name}). Geometry is never
+    touched. Returns notes for what could not be done."""
+    raw = open(template, "rb").read().decode("latin-1")
+    lines, ents, endblk = _dxf_scan(raw)
+    notes = []
+    enc = encoding if encoding and encoding not in ("utf-8",) else None
+    rid_of = lambda e, L: (lines[L].strip()[1:].strip().split() or [""])[0] if lines[L].strip().startswith("#") else None
+    labels = [(e, L) for e in ents if e["type"] == "TEXT" for L in e["text"][:1] if rid_of(e, L) is not None]
+    used = set()
+    for block, (x, y), old, new in relabel:
+        cands = [(e, L) for e, L in labels if e["block"] == block and rid_of(e, L) == old and L not in used and e["x"] is not None]
+        if not cands:
+            notes.append("rule label # %s of block %s not found: rule %s not split" % (old, block, old))
+            continue
+        e, L = min(cands, key=lambda t: math.hypot(t[0]["x"] - x, t[0]["y"] - y))
+        used.add(L)
+        end = lines[L][len(lines[L].rstrip("\r\n")):]
+        lines[L] = re.sub(r"(#\s*)\S+", lambda m: m.group(1) + new, lines[L].rstrip("\r\n"), count=1) + end
+    inserts = {}
+    for block, (x, y), rid in add:
+        src = [(e, L) for e, L in labels if e["block"] == block] or labels
+        if not src:
+            notes.append("no grade rule label in the file to copy: rule %s not added" % rid)
+            continue
+        e, L = src[0]
+        nl = lines[0][len(lines[0].rstrip("\r\n")):] or "\n"
+        body = []
+        for i in range(e["start"], e["end"]):
+            c, v = lines[2 * i], lines[2 * i + 1]
+            cs = c.strip()
+            if cs in ("10", "11"):
+                v = "%.4f" % x + nl
+            elif cs in ("20", "21"):
+                v = "%.4f" % y + nl
+            elif 2 * i + 1 == L:
+                v = re.sub(r"(#\s*)\S+", lambda m: m.group(1) + rid, v.rstrip("\r\n"), count=1) + nl
+            elif cs == "5":         # handle: let the CAD give a new one
+                continue
+            body += [c, v]
+        at = e["end"] if e["block"] == block else endblk.get(block)
+        if at is None:
+            notes.append("block %s not found: rule %s not added" % (block, rid))
+            continue
+        inserts.setdefault(at, []).extend(body)
+    for block, name in rename.items():
+        nm = name.encode(enc or "latin-1", errors="replace").decode("latin-1") if enc else name.encode("ascii", "replace").decode("ascii")
+        hit = False
+        for e in ents:
+            if e["block"] != block or e["type"] not in ("TEXT", "MTEXT"):
+                continue
+            for L in e["text"]:
+                s = lines[L].rstrip("\r\n")
+                if re.search(r"(?i)piece\s*name\s*:", s):
+                    end = lines[L][len(s):]
+                    lines[L] = re.sub(r"(?i)(piece\s*name\s*:\s*)([^\\]*)", lambda m: m.group(1) + nm, s, count=1) + end
+                    hit = True
+        if not hit:
+            notes.append("block %s has no 'Piece Name:' text: name kept in the file" % block)
+    out_lines = []
+    n = len(lines) // 2
+    for i in range(n):
+        if i in inserts:
+            out_lines += inserts[i]
+        out_lines += [lines[2 * i], lines[2 * i + 1]]
+    out_lines += lines[2 * n:]
+    with open(out, "wb") as f:
+        f.write("".join(out_lines).encode("latin-1", errors="replace"))
+    return notes
+
+
+def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, tol_mm=0.02, layer_map=None, keep_mm=0.1):
+    """Write the graded pattern ps in the CUSTOMER'S OWN FORMAT: a copy of template_dxf (the base size
+    the customer sent, geometry untouched) + a copy of template_rul with only the changed rule values
+    rewritten. Every point keeps its rule number; a rule shared by points that now move differently
+    is split (new number); a point with no rule that no longer follows its neighbours gets one.
+    A rule value that moved less than keep_mm from the customer's is written as the customer's
+    (unchanged digits). Returns (rul path, notes, summary) or None when ps does not fit the template
+    (then use write_graded)."""
+    import grade as _g
+    info = read_rul(template_rul, file_unit)
+    sizes = list(ps.sizes)
+    base = str(base or ps.sample_size)
+    if not info["sizes"] or str(info["sample"] or base) != base:
+        return None
+    k = UNIT_MM[file_unit]
+    L = _rul_layout(template_rul)
+    tol = max(0.5 * 10 ** -L["fmt"]["dec"], tol_mm / k)
+    old = info["rules"]                     # file units
+    keep_sizes = sizes == list(info["sizes"])
+    want = {}                               # rid -> [(owner, {size: (dx, dy)})]
+    adds, owners = [], []
+    for name in ps.piece_names():
+        b = ps.get(name, base)
+        if b is None or b.block is None:
+            return None
+        per = {s: ps.get(name, s) for s in sizes}
+        if any(p is not None and (len(p.boundary) != len(b.boundary) or len(p.notches) != len(b.notches)) for p in per.values()):
+            return None
+        d = lambda q0, q1: ((q1[0] - q0[0]) / k, (q1[1] - q0[1]) / k)
+        vd = {i: {s: (d(b.boundary[i], p.boundary[i]) if p is not None else (0.0, 0.0)) for s, p in per.items()} for i in range(len(b.boundary))}
+        snap = keep_mm / k
+
+        def keep_old(rid, vals):
+            ov = old.get(rid) or {}
+            return {s: (ov[s] if s in ov and abs(ov[s][0] - v[0]) <= snap and abs(ov[s][1] - v[1]) <= snap else v) for s, v in vals.items()}
+        for i, rid in b.grade.items():
+            vd[i] = keep_old(rid, vd[i])
+            want.setdefault(rid, []).append((("v", name, i, b.block, b.boundary[i]), vd[i]))
+        for j, nn in enumerate(b.notches):
+            if nn.get("rule"):
+                nd = keep_old(nn["rule"], {s: (d(nn["pt"], p.notches[j]["pt"]) if p is not None else (0.0, 0.0)) for s, p in per.items()})
+                want.setdefault(nn["rule"], []).append((("n", name, j, b.block, nn["pt"]), nd))
+        # points without a rule: the CAD moves them in proportion between their ruled neighbours
+        if any(any(abs(v[0]) > tol or abs(v[1]) > tol for v in vd[i].values()) for i in vd):
+            free = [i for i in range(len(b.boundary)) if i not in b.grade]
+            if free:
+                miss = []
+                for s in sizes:
+                    ip = _g.interpolate_deltas(b.boundary, {i: vd[i][s] for i in b.grade}) if b.grade else [(0.0, 0.0)] * len(b.boundary)
+                    miss += [i for i in free if abs(ip[i][0] - vd[i][s][0]) > snap or abs(ip[i][1] - vd[i][s][1]) > snap]
+                for i in sorted(set(miss)):
+                    adds.append((name, i, b.block, b.boundary[i], vd[i]))
+        owners.append(name)
+    nums = [int(r) for r in list(old) + list(want) if re.fullmatch(r"\d+", str(r))]
+    nxt = [max(nums or [0]) + 1]
+
+    def new_id():
+        nxt[0] += 1
+        return str(nxt[0] - 1)
+    same = lambda a, c: all(abs(a[s][0] - c[s][0]) <= tol and abs(a[s][1] - c[s][1]) <= tol for s in sizes)
+    rules, relabel, summary = {}, [], {"changed": [], "split": [], "added": []}
+    for rid, users in want.items():
+        groups = []
+        for u, vals in users:
+            for g in groups:
+                if same(g[0], vals):
+                    g[1].append(u)
+                    break
+            else:
+                groups.append([vals, [u]])
+        ov = old.get(rid)
+        orig = {s: ov.get(s, (0.0, 0.0)) for s in sizes} if ov else None
+        keep = next((g for g in groups if orig and same(g[0], orig)), None) or max(groups, key=lambda g: len(g[1]))
+        for g in groups:
+            r = rid if g is keep else new_id()
+            rules[r] = g[0]
+            if g is not keep:
+                for kind, name, i, block, pt in g[1]:
+                    relabel.append((block, (pt[0] / k, pt[1] / k), rid, r))
+                summary["split"].append((rid, r, [(u[1], u[0], u[2]) for u in g[1]]))
+        if orig and not same(keep[0], orig):
+            summary["changed"].append((rid, [(u[1], u[0], u[2]) for u in keep[1]], orig, keep[0]))
+    add = []
+    for name, i, block, pt, vals in adds:
+        r = new_id()
+        rules[r] = vals
+        add.append((block, (pt[0] / k, pt[1] / k), r))
+        summary["added"].append((r, name, i))
+    rename = {}
+    tps = read_pattern(template_dxf, layer_map=layer_map, units=file_unit, encoding=getattr(ps, "encoding", None))
+    tname = {p.block: p.name for p in tps.pieces}
+    for name in owners:
+        b = ps.get(name, base)
+        if tname.get(b.block) not in (None, name):
+            rename[b.block] = name
+    rul = os.path.splitext(out_dxf)[0] + ".rul"
+    rewrite_rul(template_rul, rul, sizes, rules, keep_sizes)
+    notes = patch_dxf(template_dxf, out_dxf, relabel, add, rename, getattr(ps, "encoding", None))
+    summary["renamed"] = rename
+    return rul, notes, summary

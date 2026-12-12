@@ -1,138 +1,96 @@
 # Quy trình kiểm tra rập và nhảy size
 
-Quy trình chuẩn từ lúc nhận hồ sơ của khách đến lúc giao rập cho sản xuất. Mỗi bước có lệnh, thứ cần xem và lúc phải dừng để hỏi.
+Từ lúc nhận hồ sơ của khách đến lúc giao rập cho sản xuất. Mọi lệnh ghi vào **một thư mục** (`--out`, mặc định `out` cạnh file rập) với **một rập làm việc** `<tên>_DATPM.dxf` + `.rul`. Lệnh sau luôn làm tiếp trên kết quả của lệnh trước.
 
 ## 0. Nhận hồ sơ: hỏi cho đủ trước khi làm
 
 | Cần có | Vì sao | Nếu thiếu |
 |---|---|---|
-| Rập DXF (AAMA/ASTM, ASCII) | dữ liệu để đo | xin khách xuất lại từ CAD gốc; file .MDL/.PDS/.ZPRJ/PDF không đọc được |
-| Rập đủ size hay size gốc + RUL? | quyết định kiểm tra luôn hay nhảy size trước | hỏi |
-| Bảng thông số (spec) với **cách đo** (how to measure) | định nghĩa từng POM | xin tech pack trang POM/How-to-measure |
-| Đơn vị spec (cm/inch) và DXF | tránh sai ×2,54 hoặc ×10 | hỏi |
-| Dung sai từng POM | phân loại OK/WARN/FAIL | dùng `--default-tol` theo thoả thuận và ghi rõ trong báo cáo |
-| Co rút vải dọc/ngang (%), có wash/giặt không | rập phải cộng co rút | hỏi phòng thí nghiệm vải / khách; mặc định 0 và ghi rõ |
-| Đường may từng cạnh (nếu DXF không có layer 14) | đo thành phẩm | hỏi thợ rập / đọc chú thích |
-| Cử động (ease) tay, cạp, cổ | đi đường may | hỏi; tham khảo `seam-walking.md` |
-| Hệ CAD của nhà máy | xuất đúng kiểu DXF (nest hay base+RUL) | hỏi |
+| Rập DXF (AAMA/ASTM, ASCII), size gốc hoặc đủ size (+ RUL) | dữ liệu để đo | xin xuất lại từ CAD gốc; .PDS/.MDL/.ZPRJ/PDF không đọc được |
+| Bảng thông số với **cách đo** (how to measure) | định nghĩa từng POM | xin trang POM của tech pack |
+| Đơn vị bảng thông số (cm/inch) và DXF | tránh sai ×2,54 hoặc ×10 | hỏi |
+| Dung sai từng POM | phân loại ĐẠT / trong dung sai / LỆCH | dùng `--default-tol` theo thoả thuận, ghi rõ |
+| Co rút vải dọc/ngang (%), có wash không | rập phải cộng co rút | hỏi; mặc định 0 và ghi rõ |
+| Đường may từng cạnh (nếu DXF không có layer 14) | đo thành phẩm | hỏi thợ rập |
+| Thân cắt gập hay cắt nguyên | nhân 1 hay nhân 2 khi đo vòng | hỏi |
+| Cử động (ease) tra tay, cạp, cổ | đi đường may | hỏi; tham khảo `seam-walking.md` |
 
-## Bước nhanh: `review` (luôn chạy đầu tiên)
-
-```bash
-python scripts/datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json] --out out/review
-```
-
-Gộp các bước 1, 2, 3, 5 dưới đây trong một lệnh, **không sửa gì**, xuất `BAO_CAO_KIEM_TRA.md/.xlsx` có đề xuất sửa chưa áp dụng và câu hỏi cho người dùng. Gửi báo cáo, tóm tắt, rồi **dừng lại chờ người dùng chọn**. Chỉ khi họ đồng ý mới chạy `fix --confirm` (và `--fix-base` nếu họ cho sửa size gốc). Các mục dưới đây giải thích chi tiết từng bước.
-
-## 1. Xem file rập
+## 1. `review`: luôn chạy đầu tiên
 
 ```bash
-python scripts/datpm.py inspect rap.dxf --out out/inspect
+python scripts/datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json]
 ```
 
-Kiểm tra:
-- **Đơn vị**: dòng `DXF unit`. Nếu có chữ "CHECK", tức là đơn vị được đoán từ kích thước mảnh: hỏi người dùng rồi chạy lại với `--units mm|cm|in`. Đối chiếu nhanh: chiều cao mảnh thân áo người lớn thường 60–80 cm.
-- **Size**: đủ và đúng thứ tự chưa. Sai thứ tự thì thêm `--sizes XS,S,M,L,XL`. Nếu size nằm trong tên block (`FRONT_M`) mà không có chữ "Size:", `--sizes` cũng giúp tách size ra.
-- **Mảnh**: tên, số lượng (Qty), chất liệu, canh sợi (Grain = NO là lỗi), đường may (Sew = 0 thì phải biết đường may), số bấm giống nhau giữa các size.
-- **Warnings**: block trùng tên/size, bấm nằm ngoài đường viền, đường viền hở.
-- Mở `nest_<mảnh>.svg` (in 1:1, có ô 10 cm) để xem các size chồng nhau đã hợp lý chưa.
+Không sửa gì. Ghi `out/BAO_CAO_KIEM_TRA.md` + `.xlsx`, `out/hinh/diem/` (số điểm từng chi tiết), `out/hinh/chong_size_*.svg`. Nội dung:
+1. Rập: đơn vị DXF (dòng "cần xác nhận" thì hỏi người dùng, chạy lại với `--units mm|cm|in`), size, size gốc, bảng chi tiết (số điểm, điểm góc, bấm, đường may, canh sợi).
+2. Bảng thông số: đơn vị, size, lỗi trong bảng (bước nhảy đổi dấu, nhảy giật, thiếu giá trị). Báo người dùng **trước** khi bàn đến rập.
+3. Điểm rập để viết map.
+4. Kiểm tra trước khi nhảy size (khi có map).
+5. So sánh thông số khách với rập (khi có map).
 
-Layer đặt bằng tên (CUT, SEAM, GRAIN…) thay cho số ASTM: engine tự đoán. Nếu đoán sai, dùng `--layer-map`.
+Bảng thông số đọc sai cột hoặc dòng: thêm `--spec-sizes S,M,L`, `--header-row 5`, `--sheet "Spec"`, `--spec-unit in`. Layer DXF đặt bằng tên mà đoán sai: `--layer-map`.
 
-## 2. Đọc và soát bảng thông số
+## 2. Viết map đo
+
+Xem `hinh/diem/diem_<chi tiết>.svg`: mỗi điểm có số, điểm góc màu đen, Y theo canh sợi. Hoặc:
 
 ```bash
-python scripts/datpm.py spec thongso.xlsx --out out/spec
+python scripts/datpm.py points rap.dxf --piece THANTRUOC --turns-only
 ```
 
-- Kiểm tra dòng tiêu đề size, đơn vị, cột dung sai. Nếu đọc sai, thêm `--sizes`, `--header-row`, `--sheet`, `--unit`.
-- Đọc mục **Issues in the spec**, rồi báo cho người dùng **trước khi kiểm rập**:
-  - FAIL "goes up and down": bước nhảy đổi dấu, gần như chắc chắn gõ sai.
-  - WARN "increment differs": nhảy giật. Có thể là size break hợp lệ (ví dụ từ XL nhảy lớn hơn) hoặc gõ sai.
-  - INFO "tolerance wider than increment": hai size liền nhau chồng dung sai. Không phải lỗi, nhưng nên biết.
-- Xem `spec_check.md`: bảng bước nhảy từng size, rất tiện để viết quy tắc nhảy.
+Theo `pom-measuring.md` (đo POM nào trên chi tiết nào) và `pom-map-format.md` (cú pháp). Mỗi POM có `desc`, `dir`, `note` ghi giả định. **Khai báo `seams` cho mọi cặp cạnh may với nhau**, vì khi nhảy size, đường may giữ các chi tiết khớp nhau.
 
-## 3. Tìm điểm mốc
+Chạy lại `review` kèm `--map`. POM lệch lớn và đều ở mọi size nghĩa là map sai (nửa/cả vòng, thiếu ×2, quên trừ đường may, sai điểm), không phải rập sai.
+
+## 3. Đọc mục "Kiểm tra trước khi nhảy size"
+
+| Dòng | Nghĩa | Làm gì |
+|---|---|---|
+| LỖI: gai nhọn, đường viền tự cắt, vòng nhỏ | nhảy size sẽ mang lỗi sang mọi size | sửa trong CAD rồi chạy lại |
+| LỖI: POM không đo được trên size gốc | map sai | sửa map |
+| Cảnh báo: size gốc lệch thông số X | rập gốc của khách sai X | báo người dùng; nhảy size giữ nguyên size gốc, các size khác mang cùng độ lệch đó |
+| Cảnh báo: đường may size gốc lệch | hai cạnh may không bằng nhau ở size gốc | xem lại map (cử động) hoặc rập |
+| Cảnh báo: chi tiết không có POM / đường may | chi tiết này sẽ không nhảy | thêm POM hoặc đường may nối với chi tiết đã nhảy |
+| Ghi chú: POM của khách không có trong map | không đo, không điều khiển khi nhảy | thêm vào map nếu đo được trên rập |
+
+Sau đó **hỏi người dùng có muốn nhảy size không**, và dừng lại chờ.
+
+## 4. `grade`: nhảy size theo bảng thông số
 
 ```bash
-python scripts/datpm.py points rap.dxf --piece FRONT --size M --out out/points
-python scripts/datpm.py points rap.dxf --turns-only --out out/points      # chỉ điểm góc, mọi mảnh
+python scripts/datpm.py grade rap.dxf --spec thongso.xlsx --map pom_map.json [--base M]
 ```
 
-Danh sách in idx, loại (TURN = điểm góc, curve = điểm cong), toạ độ theo canh sợi (Y = dọc canh sợi), chiều dài cộng dồn, góc, số điểm nhảy. File `points_<mảnh>_<size>.svg` đánh số mọi điểm. Cách nhận điểm:
-- Đầu vai cổ (SNP/HPS): điểm góc cao nhất phía cổ. Thân trước gập vải ở bên trái thì thường là `extreme: top-left` gần cổ; xác nhận bằng toạ độ.
-- Đầu vai (SP): điểm góc nối vai với nách.
-- Nách sườn (UA): điểm góc nối nách với sườn.
-- Giữa trước cổ (CF neck): điểm thấp nhất của vòng cổ trên đường gập/giữa trước.
-- Đáy (crotch point), đầu cạp sườn, giữa trước cạp… với quần.
+Chỉ chạy khi người dùng đồng ý. Lệnh:
+- dừng nếu kiểm tra trước khi nhảy còn LỖI (`--force` chỉ khi người dùng nói rõ);
+- có RUL của khách: **giữ bước nhảy RUL**, size nào lệch thông số mới chỉnh, chỉnh ít quy tắc nhất; bảng "Quy tắc đã chỉnh" chỉ ra quy tắc nào của khách sai (`--regrade` để nhảy lại hoàn toàn theo thông số);
+- không có RUL: nhảy mọi size của bảng thông số từ size gốc (hoặc `--grade-sizes S,L,XL`), giữ dáng size gốc;
+- ghi rập làm việc `<tên>_DATPM.dxf` + `.rul` (ghi đè nếu đã có; có RUL khách thì chính là file của khách, chỉ đổi số trong RUL), đọc lại chính file đó để đo mọi size;
+- ghi báo cáo có các mục: kiểm tra trước khi nhảy, bảng size × chi tiết (số vòng lặp, góc đổi nhiều nhất, POM chưa đạt), kiểm tra dáng, so sánh thông số.
 
-Mảnh nguyên (không gập) có hai bên: đặt tên rõ L/R. Nếu file có điểm nhảy `# n`, dùng `{"rule": "n"}`.
+Chạy lại `grade` sau khi đổi map hoặc bảng thông số: nhảy lại từ size gốc của rập làm việc, vẫn một file.
 
-## 4. Viết map đo
-
-Theo `pom-measuring.md` (đo POM nào trên mảnh nào) và `pom-map-format.md` (cú pháp). Mỗi POM phải có `desc`, `dir`, và `note` ghi giả định nếu tech pack không nói rõ.
-
-Thử ở size gốc trước, có thể không cần spec:
-```bash
-python scripts/datpm.py measure rap.dxf --map pom_map.json --out out/try
-```
-Đọc giá trị đo, so nhẩm với spec size gốc. Lệch lớn và đều ở mọi size nghĩa là map sai (nửa/cả vòng, thiếu ×2, quên trừ đường may, sai điểm), không phải rập sai.
-
-## 5. Kiểm tra đầy đủ
+## 5. `check`: đo lại bất cứ lúc nào
 
 ```bash
-python scripts/datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json --nest --out out/check
+python scripts/datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json
 ```
 
-Đầu ra:
-- `report.md`: kết luận, bảng đo theo size, POM cần sửa, bước nhảy lệch, đi đường may, lỗi mảnh/spec/nest.
-- `report.xlsx`: các sheet Summary, POM detail, Grading, Seam walk, Issues, tô màu theo trạng thái. Gửi bản này cho khách hoặc sản xuất.
-- `measurements.csv`, `grading.csv`, `seams.csv`, `issues.csv`: mở được bằng Excel (UTF-8 BOM).
-- `nest_<mảnh>.svg`: các size chồng nhau, điểm mốc tên đỏ trên size gốc.
+Đo rập làm việc (đã nhảy, đã đổi tên). Khách gửi rập đủ size hoặc size gốc + `.rul` cùng tên: lệnh tự dựng đủ size từ RUL.
 
-Exit code 0 = PASS, 1 = NOT READY, 2 = lỗi đầu vào.
-
-Khách gửi size gốc + RUL: `check base.dxf --rul file.rul ...` tự dựng mọi size rồi kiểm tra.
-
-## 6. Phân tích lỗi và sửa
-
-Mỗi POM FAIL/WARN được xử lý như sau:
-1. Lỗi ở mọi size với cùng một giá trị lệch → rập gốc sai (hoặc map sai): sửa size gốc rồi nhảy lại.
-2. Size gốc đúng, lệch tăng dần theo size → quy tắc nhảy sai: xem bảng `Grading increments`, sửa rule rồi nhảy lại.
-3. Lệch chỉ ở một size → lỗi nhập riêng size đó, hoặc size break khác với spec.
-4. Lệch nằm trong co rút: kiểm tra `shrinkage` và `dir`.
-
-**Sửa tự động** (nên dùng trước): máy tự dời các điểm của size lỗi cho đến khi mọi POM đúng thông số và mọi đường may khớp. Size đúng giữ nguyên. Mảnh nhảy giật so với các size bên cạnh là mảnh bị sửa. Xem `auto-correction.md`.
+## 6. `rename`: đổi tên chi tiết
 
 ```bash
-python scripts/datpm.py fix rap.dxf --map pom_map.json --spec thongso.xlsx --out out/fix
+python scripts/datpm.py rename rap.dxf [--name-map ten.json]
 ```
 
-Trình bày bảng "điểm đã dời" cho người dùng như một danh sách sửa rập. Nếu có dòng `cannot be reached` thì xem lại map hoặc khối `fit`.
+Đổi tên trong rập làm việc (đã nhảy hoặc chưa), ghi đè cùng file. Map viết bằng tên cũ vẫn chạy.
 
-**Sửa bằng tay**: đề xuất sửa bằng điểm cụ thể. Ví dụ: "Size L, 1/2 ngực đo 54,6 cm, thông số 54 cm, lệch +0,6. Dời điểm nách sườn thân trước và thân sau vào trong mỗi bên 0,15 cm (vì 1/2 ngực = trước + sau, mỗi mảnh là 1/2 thân, nên 0,6 / 4 = 0,15 cho mỗi điểm nếu chia đều)". Nếu người dùng đồng ý:
+## 7. Giao sản xuất
 
-```bash
-python scripts/datpm.py adjust rap.dxf --map pom_map.json --moves sua.json --spec thongso.xlsx --out out/fix
-```
+- Rập: `out/<tên>_DATPM.dxf` + `out/<tên>_DATPM.rul`, để chung thư mục khi import vào CAD. Mỗi rập là một chi tiết, các size lồng nhau.
+- Báo cáo: `out/BAO_CAO_KIEM_TRA.xlsx`, sheet `So sanh thong so` (khách / rập / lệch theo từng size, inch phân số nếu bảng thông số là inch).
+- Nhật ký: `out/NHAT_KY.md`.
+- Checklist: `production-checklist.md`.
 
-Sau khi sửa phải đi đường may lại: dời nách làm đổi vòng nách và đường sườn.
-
-## 7. Nhảy size
-
-Theo `grading.md`. Viết `grade.json`, rồi:
-
-```bash
-python scripts/datpm.py grade rap_M.dxf --rules grade.json --spec thongso.xlsx --map pom_map.json --out out/grade
-```
-
-Mặc định `grade` chỉ cộng bước nhảy và đo lại. Nếu báo cáo còn lệch: trình bày, hỏi người dùng có muốn chạy lại với `--fit` (hiệu chỉnh các size đã nhảy, size gốc khoá), `--repair` (làm sạch), `--fix-base` (sửa cả size gốc) không. Nếu size gốc lệch, báo người dùng rằng **rập gốc của khách sai thông số**, kèm bảng điểm đề xuất dời ở size gốc; đây cũng là thông tin cần gửi lại khách.
-
-## 8. Giao cho sản xuất
-
-Theo `production-checklist.md`. Giao:
-- DXF: `graded.dxf` + `graded.rul` (size lồng nhau trên một chi tiết). Bản tách size (`--split-sizes`) chỉ khi người dùng yêu cầu.
-- `report.xlsx` + `report.md`.
-- Danh sách giả định (cách đo, đường may, co rút, cử động) và những điểm còn chờ khách xác nhận.
-
-Mở thử DXF trong CAD của nhà máy trước khi giao lần đầu với một hệ CAD mới: kiểm tra đơn vị, tên mảnh, số lượng, canh sợi, bấm.
+Mã thoát: 0 = đạt, 1 = chưa đạt, 2 = lỗi đầu vào (file, đơn vị, map).

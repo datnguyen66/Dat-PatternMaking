@@ -49,4 +49,4 @@ Các khoảng trên là thực hành thông dụng, không phải tiêu chuẩn.
 ## Đề xuất sửa
 
 - Hai cạnh chênh d: chia đều mỗi cạnh d/2 nếu cả hai cùng lệch so với thông số; nếu một cạnh đúng thông số thì sửa cạnh kia.
-- Sửa chiều dài đường cong (vòng nách, đầu tay) bằng cách dời điểm đầu cạnh (nách, đỉnh tay) theo hướng đo, bằng `adjust`, rồi đo lại cả POM lẫn đường may.
+- Sửa chiều dài đường cong (vòng nách, đầu tay) bằng cách dời điểm đầu cạnh (nách, đỉnh tay) theo hướng đo, trong CAD, rồi `check` đo lại cả POM lẫn đường may.

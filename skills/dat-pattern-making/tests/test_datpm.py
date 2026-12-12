@@ -1,7 +1,6 @@
 """Tests for Dat-PatternMaking. Run: python tests/test_datpm.py   (or: python scripts/datpm.py selftest)
 Standard library only; pytest also collects the test_* functions.
 """
-import copy
 import json
 import os
 import shutil
@@ -20,10 +19,8 @@ import grade  # noqa: E402
 import make_example  # noqa: E402
 import measure  # noqa: E402
 import names  # noqa: E402
-import repair  # noqa: E402
-import solve  # noqa: E402
+import specgrade  # noqa: E402
 import spec as specmod  # noqa: E402
-from model import PatternSet  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="datpm_")
 EX = os.path.join(TMP, "ex")
@@ -142,47 +139,6 @@ def test_shrinkage():
     assert b["status"] == "FAIL"  # pattern not enlarged for shrinkage
 
 
-def test_grade_from_rules():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
-    sp = specmod.load(os.path.join(EX, "spec.csv"))
-    pm = load("pom_map.json")
-    out, rep = grade.apply(ps, load("grade_rules.json"), pm, sp)
-    assert out.sizes == ["S", "M", "L", "XL"]
-    assert not rep["warnings"], rep["warnings"]
-    res = measure.run(out, pm, sp)
-    bad = [(r["code"], r["size"], round(r.get("diff_mm") or 0, 2)) for r in res["rows"] if r["status"] not in ("OK",)]
-    assert not bad, bad
-    # turn points land exactly where the size-by-size draft puts them
-    ref = make_example.build()
-    for nm in ("FRONT", "BACK", "SLEEVE"):
-        for s in ("S", "L", "XL"):
-            g, r = out.get(nm, s), ref.get(nm, s)
-            for k in r.turn:
-                d = geom.dist(g.sew[0][k], r.sew[0][k])
-                assert d < 0.05, (nm, s, k, d)
-
-
-def test_rul_roundtrip():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
-    sp = specmod.load(os.path.join(EX, "spec.csv"))
-    out, rep = grade.apply(ps, load("grade_rules.json"), load("pom_map.json"), sp)
-    d = os.path.join(TMP, "rul")
-    os.makedirs(d, exist_ok=True)
-    base = PatternSet()
-    base.pieces = [p for p in out.pieces if p.size == "M"]
-    base.sizes = ["M"]
-    base.sample_size = "M"
-    dxfio.write_pattern(base, os.path.join(d, "b.dxf"), with_grade=True)
-    dxfio.write_rul(os.path.join(d, "b.rul"), out.sizes, "M", rep["rules_mm"])
-    ps2 = dxfio.read_pattern(os.path.join(d, "b.dxf"))
-    info = dxfio.read_rul(os.path.join(d, "b.rul"))
-    assert info["sizes"] == ["S", "M", "L", "XL"] and info["sample"] == "M"
-    ex = grade.expand_rul(ps2, info["rules_mm"], info["sizes"], "M")
-    for p in out.pieces:
-        q = ex.get(p.name, p.size)
-        assert max(geom.dist(a, b) for a, b in zip(p.boundary, q.boundary)) < 0.02, (p.name, p.size)
-
-
 def test_extract_rules_and_nest():
     ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
     ex = grade.extract_rules(ps, "M")
@@ -226,144 +182,6 @@ def test_inch_units_and_lwpolyline():
     assert pc.name == "BACK" and abs(pc.perimeter() - 60 * 25.4) < 1e-6
 
 
-def test_cli():
-    d = os.path.join(TMP, "cli")
-    code = datpm.main(["check", os.path.join(EX, "tee_graded.dxf"), "--spec", os.path.join(EX, "spec.csv"),
-                       "--map", os.path.join(EX, "pom_map.json"), "--out", d, "--nest"])
-    assert code == 0
-    for f in ("report.md", "report.xlsx", "measurements.csv", "nest_FRONT.svg"):
-        assert os.path.exists(os.path.join(d, f)), f
-    code = datpm.main(["grade", os.path.join(EX, "tee_base_M.dxf"), "--rules", os.path.join(EX, "grade_rules.json"),
-                       "--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", os.path.join(TMP, "g")])
-    assert code == 0
-    for f in ("graded.dxf", "graded.rul", "report.xlsx"):
-        assert os.path.exists(os.path.join(TMP, "g", f)), f
-    assert not any("tach_size" in f for f in os.listdir(os.path.join(TMP, "g")))   # sizes never split unless asked
-    assert datpm.main(["inspect", os.path.join(TMP, "g", "graded.dxf"), "--out", os.path.join(TMP, "i")]) == 0
-    assert datpm.main(["rules", os.path.join(EX, "tee_graded.dxf"), "--out", os.path.join(TMP, "r")]) == 0
-    assert datpm.main(["expand", os.path.join(TMP, "g", "graded.dxf"), "--rul", os.path.join(TMP, "g", "graded.rul"),
-                       "--out", os.path.join(TMP, "e")]) == 0
-
-
-def test_adjust_fixes_error():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
-    sp = specmod.load(os.path.join(EX, "spec.csv"))
-    pm = load("pom_map.json")
-    k = pm["points"]["FRONT"]["UA"]["vertex"]
-    f = ps.get("FRONT", "L")
-    f.boundary[k] = (f.boundary[k][0] + 6, f.boundary[k][1])
-    f.sew[0][k] = (f.sew[0][k][0] + 6, f.sew[0][k][1])
-    res = measure.run(ps, pm, sp)
-    assert [r for r in res["rows"] if r["code"] == "A" and r["size"] == "L"][0]["status"] != "OK"
-    out, log = grade.adjust(ps, {"unit": "cm", "moves": [{"piece": "FRONT", "sizes": ["L"], "point": "UA", "dx": -0.6}]}, pm)
-    res = measure.run(out, pm, sp)
-    a = [r for r in res["rows"] if r["code"] == "A" and r["size"] == "L"][0]
-    assert a["status"] == "OK", a
-    # other sizes untouched
-    assert out.get("FRONT", "M").boundary == ps.get("FRONT", "M").boundary
-
-
-def _bad_base():
-    """Base size M with heavy faults: wrong chest, length, shoulder, side seam, sleeve cap, plus a
-    spike and a doubled point (the vertex numbers of FRONT shift by 2, as in a real customer file)."""
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
-    f, b, sl = ps.get("FRONT", "M"), ps.get("BACK", "M"), ps.get("SLEEVE", "M")
-    grade.move_vertices(f, "grain", {2: (8.0, 3.0), 13: (0, -5.0)})
-    grade.move_vertices(b, "grain", {1: (0, -6.0), 12: (4.0, 2.0)})
-    grade.move_vertices(sl, "grain", {12: (0, 7.0)})
-    bd = f.boundary
-    f.boundary = bd[:6] + [(bd[5][0] + 2.0, bd[5][1] + 3.0), bd[5]] + bd[6:]
-    f.turn = {k if k < 6 else k + 2 for k in f.turn}
-    path = os.path.join(TMP, "bad_base_M.dxf")
-    dxfio.write_pattern(ps, path)
-    pm = load("pom_map.json")
-    for nm in ("SP", "SNP", "CF_NECK"):
-        pm["points"]["FRONT"][nm]["vertex"] += 2
-    mp = os.path.join(TMP, "bad_map.json")
-    with open(mp, "w", encoding="utf-8") as fh:
-        json.dump(pm, fh)
-    return path, mp
-
-
-def test_repair_spike_and_remap():
-    path, mp = _bad_base()
-    ps = dxfio.read_pattern(path)
-    assert len(ps.get("FRONT", "M").boundary) == 26
-    fixed, maps, rows = repair.repair_set(ps)
-    assert len(fixed.get("FRONT", "M").boundary) == 24
-    assert any(r["level"] == "FIXED" for r in rows)
-    assert not any(r["level"] == "FAIL" for r in rows), rows
-    pm, notes = repair.remap_map(measure.load_map(mp), maps, ps, "M")
-    assert pm["points"]["FRONT"]["SNP"]["vertex"] == load("pom_map.json")["points"]["FRONT"]["SNP"]["vertex"]
-
-
-def graded_pieces(d):
-    from model import PatternSet
-    return PatternSet.load(os.path.join(d, "graded_pieces.json"))
-
-
-def test_grade_bad_base_is_fitted_to_spec():
-    path, mp = _bad_base()
-    out = os.path.join(TMP, "gbad")
-    args = ["grade", path, "--rules", os.path.join(EX, "grade_rules.json"), "--spec", os.path.join(EX, "spec.csv"),
-            "--map", mp, "--out"]
-    # default = increments only, nothing corrected: the faults of the base go to every size
-    assert datpm.main(args + [out + "0"]) == 1
-    g0 = dxfio.read_graded(os.path.join(out + "0", "graded.dxf"))
-    b0 = dxfio.read_pattern(path)
-    assert max(geom.dist(x, y) for x, y in zip(g0.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
-    # --fit without --fix-base: graded sizes fitted, the base size is NOT changed (still NOT READY)
-    assert datpm.main(args + [out + "1", "--fit"]) == 1
-    g1 = dxfio.read_graded(os.path.join(out + "1", "graded.dxf"))
-    assert max(geom.dist(x, y) for x, y in zip(g1.get("BACK", "M").boundary, b0.get("BACK", "M").boundary)) < 0.01
-    # the user asked for everything: clean + grade + fit, base included
-    assert datpm.main(args + [out, "--repair", "--fit", "--fix-base"]) == 0
-    g = graded_pieces(out)
-    pm = measure.load_map(os.path.join(EX, "pom_map.json"))
-    res = measure.run(g, pm, specmod.load(os.path.join(EX, "spec.csv")))
-    assert all(r["status"] == "OK" for r in res["rows"]), [r for r in res["rows"] if r["status"] != "OK"]
-    assert all(r["status"] == "OK" for r in res["seams"])
-    assert max(abs(r["diff_mm"]) for r in res["rows"]) < 0.6
-    # base + RUL written after the fit rebuild the same sizes
-    b = dxfio.read_pattern(os.path.join(out, "graded.dxf"))
-    assert b.sizes == ["M"]                                   # one piece per pattern, sizes nested via the RUL
-    info = dxfio.read_rul(os.path.join(out, "graded.rul"))
-    e = grade.expand_rul(b, info["rules_mm"], info["sizes"], info["sample"])
-    for p in e.pieces:
-        q = g.get(p.name, p.size)
-        assert max(geom.dist(x, y) for x, y in zip(p.boundary, q.boundary)) < 0.05
-
-
-def test_fix_finds_the_faulty_piece():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
-    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
-    grade.move_vertices(ps.get("SLEEVE", "L"), "grain", {12: (0, 5.0)})
-    grade.move_vertices(ps.get("BACK", "S"), "grain", {1: (0, -7.0)})
-    sp = specmod.load(os.path.join(EX, "spec.csv"))
-    pm = load("pom_map.json")
-    out, infos = solve.fit(ps, pm, sp, ps.sizes, None, {"goal": 0.25})
-    res = measure.run(out, pm, sp)
-    assert all(r["status"] == "OK" for r in res["rows"]) and all(r["status"] == "OK" for r in res["seams"])
-    mv = {(i["size"], m["piece"], m["point"], m["axis"]): m["mm"] for i in infos for m in i["moves"]}
-    assert abs(mv[("L", "FRONT", "UA", "x")] + 6.0) < 1.0      # the front carries the chest error
-    assert abs(mv.get(("L", "BACK", "UA", "x"), 0.0)) < 1.0     # the back, which was right, stays
-    assert abs(mv[("L", "SLEEVE", "CAP_TOP", "y")] + 5.0) < 1.0
-    assert abs(mv[("S", "BACK", "SIDE_HEM", "y")] - 7.0) < 1.0
-    # sizes already right are not touched
-    assert out.get("FRONT", "M").boundary == ps.get("FRONT", "M").boundary
-    assert out.get("FRONT", "XL").boundary == ps.get("FRONT", "XL").boundary
-
-
-def test_fit_reports_what_it_cannot_reach():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
-    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
-    sp = specmod.load(os.path.join(EX, "spec.csv"))
-    pm = load("pom_map.json")
-    pm["fit"] = {"move": {"SLEEVE": {"CAP_TOP": "y"}}}   # nothing that changes the chest may move
-    out, infos = solve.fit(ps, pm, sp, ["L"], None)
-    assert infos[0]["status"] == "PARTIAL" and any("A" in t for t in infos[0]["unreachable"])
-
-
 def test_chinese_piece_names_gbk():
     ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
     for p, n in zip(ps.pieces, ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]):
@@ -397,86 +215,321 @@ def test_vietnamese_piece_names():
     assert V("FRONT") == "FRONT"
     assert names.vietnamese_name("\u5947\u602a")[1]             # unknown word: a note asks for a --name-map
     assert V("\u5947\u602a") == "" and names.translate("\u5947\u602a", {"\u5947\u602a": "Chi ti\u1ebft ph\u1ee5"})[0] == "CHITIETPHU"
-    # through the command line: Chinese names in a GBK file (header wrongly says ANSI_1252)
+
+
+# ---------------------------------------------------------------- grading from the spec
+def _grade(spec_path=None, base_file="tee_base_M.dxf"):
+    ps = dxfio.read_pattern(os.path.join(EX, base_file))
+    pm = load("pom_map.json")
+    sp = specmod.load(spec_path or os.path.join(EX, "spec.csv"))
+    specmod.check(sp)
+    out, info = specgrade.grade(ps, pm, sp, "M")
+    return ps, pm, sp, out, info
+
+
+def test_grade_from_spec():
+    ps, pm, sp, out, info = _grade()
+    assert out.sizes == ["S", "M", "L", "XL"]
+    res = measure.run(out, pm, sp)
+    bad = [(r["code"], r["size"], round(r.get("diff_mm") or 0, 2)) for r in res["rows"] if r["status"] != "OK"]
+    assert not bad, bad
+    assert all(s["status"] == "OK" for s in res["seams"]), [s for s in res["seams"] if s["status"] != "OK"]
+    assert not [g for g in res["grade"] if g["status"] == "FAIL"]
+    # the base size is never changed
+    for p in ps.pieces:
+        assert out.get(p.name, "M").boundary == p.boundary
+    # shape: every corner keeps its angle, no crossing, close to the size-by-size draft (translation removed)
+    sh = specgrade.shape_check(out, "M", pm, info)
+    assert not [r for r in sh if r["level"] in ("FAIL", "WARN")], sh
+    ref = make_example.build()
+    for p in out.pieces:
+        q = ref.get(p.name, p.size)
+        n = len(p.boundary)
+        dx = sum(b[0] - a[0] for a, b in zip(p.boundary, q.boundary)) / n
+        dy = sum(b[1] - a[1] for a, b in zip(p.boundary, q.boundary)) / n
+        dev = max(geom.dist((a[0] + dx, a[1] + dy), b) for a, b in zip(p.boundary, q.boundary))
+        assert dev < 8.0, (p.name, p.size, dev)
+    # the fold line (centre front / back) stays where it is
+    for s in out.sizes:
+        f = out.get("FRONT", s)
+        assert abs(f.boundary[0][0] - ps.get("FRONT", "M").boundary[0][0]) < 0.05
+
+
+def test_grade_far_sizes_keep_shape():
+    """XXS..3XL from a base M: the far sizes must not be bent out of shape."""
+    import csv
+    rows = list(csv.reader(open(os.path.join(EX, "spec.csv"))))
+    out_rows = []
+    for r in rows:
+        if r and r[0] == "POM":
+            r = r[:3] + ["XXS", "XS"] + r[3:] + ["2XL", "3XL"]
+        elif len(r) > 3 and r[0]:
+            v = [float(x) for x in r[3:]]
+            d, d2 = v[2] - v[1], v[3] - v[2]
+            r = r[:3] + ["%g" % (v[0] - 2 * d), "%g" % (v[0] - d)] + r[3:] + ["%g" % (v[3] + d2), "%g" % (v[3] + 2 * d2)]
+        out_rows.append(r)
+    p = os.path.join(TMP, "spec8.csv")
+    csv.writer(open(p, "w", newline="")).writerows(out_rows)
+    ps, pm, sp, out, info = _grade(p)
+    res = measure.run(out, pm, sp)
+    assert not [r for r in res["rows"] if r["status"] in ("FAIL", "ERR")]
+    assert all(s["status"] == "OK" for s in res["seams"])
+    sh = specgrade.shape_check(out, "M", pm, info)
+    assert not [r for r in sh if r["level"] == "FAIL"], sh
+    for n in out.piece_names():
+        b = out.get(n, "M").framed_boundary()
+        for s in out.sizes:
+            f = out.get(n, s).framed_boundary()
+            assert max(abs(geom.angle_at(f, k) - geom.angle_at(b, k)) for k in out.get(n, "M").turn) < 6, (n, s)
+            assert not geom.self_intersections(f)
+
+
+def test_deform_keeps_curve_shape():
+    """A curve between two corners is carried as one piece: scaled and turned with its chord."""
+    import math
+    arc = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a))) for a in range(0, 181, 10)]
+    pts = arc + [(-100, -50), (100, -50)]
+    new, _ = specgrade.deform_outline(pts, [0, 18, 19, 20], {0: (10, 0), 18: (-10, 0)})
+    for k in range(1, 18):   # still a circle arc, radius 110
+        assert abs(math.hypot(*new[k]) - 110) < 1e-6
+
+
+def test_precheck_stops_a_faulty_base():
     ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
-    for p, n in zip(ps.pieces, ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]):
+    f = ps.get("BACK", "M")
+    k = 6
+    a = f.boundary[k]
+    tip = (a[0] + 40, a[1] + 1)                         # a spike: out 40 mm and back to the same point
+    f.boundary = f.boundary[:k + 1] + [tip, (a[0] + 0.5, a[1])] + f.boundary[k + 1:]
+    f.turn = {t + 2 if t > k else t for t in f.turn}
+    path = os.path.join(TMP, "spike.dxf")
+    dxfio.write_pattern(ps, path)
+    pre = specgrade.precheck(dxfio.read_pattern(path), load("pom_map.json"), specmod.load(os.path.join(EX, "spec.csv")), "M")
+    assert any(r["level"] == "FAIL" and r["piece"] == "BACK" for r in pre), pre
+    out = os.path.join(TMP, "spike_out")
+    assert datpm.main(["grade", path, "--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]) == 1
+    assert not [f for f in os.listdir(out) if f.endswith(".dxf")]           # nothing graded, nothing written
+    assert "CHƯA NHẢY SIZE" in open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+
+
+# ---------------------------------------------------------------- one working folder, one pattern
+def test_working_folder_one_pattern():
+    job = os.path.join(TMP, "job")
+    os.makedirs(job)
+    src = os.path.join(job, "tee.dxf")
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    for p, n in zip(ps.pieces, ["前片", "后片", "袖子"]):   # 前片 后片 袖子
         p.name = n
     ps.encoding = "gbk"
-    path = os.path.join(TMP, "cn.dxf")
-    dxfio.write_pattern(ps, path)
-    raw = open(path, "rb").read().replace(b"ANSI_936", b"ANSI_1252")
-    with open(path, "wb") as fh:
-        fh.write(raw)
-    class A:
-        pass
-    a = A()
-    q = datpm.load_pattern(path, a)
-    assert q.piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
-    # a POM map written with the Chinese names still finds the pieces
+    dxfio.write_pattern(ps, src)
+    before = open(src, "rb").read()
     pm = load("pom_map.json")
-    pm["points"]["\u524d\u7247"] = pm["points"].pop("FRONT")
-    R = measure.Resolver(q, pm)
-    assert R.piece_name("\u524d\u7247") == "THANTRUOC"
-    out = os.path.join(TMP, "cn_out.dxf")
-    dxfio.write_pattern(q, out)
-    assert dxfio.read_pattern(out).piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
-    a.keep_names = True
-    assert datpm.load_pattern(path, a).piece_names() == ["\u524d\u7247", "\u540e\u7247", "\u8896\u5b50"]
+    for old, new in (("FRONT", "前片"), ("BACK", "后片"), ("SLEEVE", "袖子")):
+        pm.setdefault("aliases", {})[old] = new
+    mp = os.path.join(job, "map.json")
+    json.dump(pm, open(mp, "w", encoding="utf-8"), ensure_ascii=False)
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", mp]
+    out = os.path.join(job, "out")
+    # review changes nothing and writes no pattern
+    assert datpm.main(["review", src] + args) == 0
+    assert not [f for f in os.listdir(out) if f.endswith(".dxf")]
+    # grade -> ONE pattern: tee_DATPM.dxf + .rul, sizes nested on one piece
+    assert datpm.main(["grade", src] + args) == 0
+    pats = sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul")))
+    assert pats == ["tee_DATPM.dxf", "tee_DATPM.rul"], pats
+    raw = dxfio.read_pattern(os.path.join(out, "tee_DATPM.dxf"))
+    assert raw.sizes == ["M"] and len(raw.pieces) == 3
+    # rename works on the GRADED pattern, in place (no new folder)
+    assert datpm.main(["rename", src]) == 0
+    g = dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf"))
+    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
+    assert sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul"))) == pats
+    # check measures the working pattern (graded + renamed); the map with the Chinese names still works
+    assert datpm.main(["check", src] + args) == 0
+    # grade again goes on from the working pattern (renamed) and keeps one file
+    assert datpm.main(["grade", src] + args) == 0
+    assert dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf")).piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
+    assert sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul"))) == pats
+    log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read()
+    assert log.count("**grade**") == 2 and "**rename**" in log and "THANTRUOC" in log
+    assert open(src, "rb").read() == before                                   # the original is never changed
+    # another pattern in the same folder is refused unless --new / another --out
+    other = os.path.join(job, "other.dxf")
+    shutil.copy(src, other)
+    assert datpm.main(["check", other] + args + ["--out", out]) == 2
 
 
-def test_review_and_fix_need_consent():
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
-    grade.move_vertices(ps.get("FRONT", "L"), "grain", {2: (6.0, 0)})
-    grade.move_vertices(ps.get("FRONT", "M"), "grain", {2: (5.0, 0)})
-    path = os.path.join(TMP, "rv.dxf")
-    dxfio.write_pattern(ps, path)
-    before = open(path, "rb").read()
-    common = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json")]
-    out = os.path.join(TMP, "rv")
-    assert datpm.main(["review", path] + common + ["--out", out]) == 1
-    md = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
-    assert "CHƯA ĐẠT" in md and "Bạn có muốn sửa không" in md and "SIZE GỐC" in md and "--fix-base" in md
-    assert os.path.exists(os.path.join(out, "BAO_CAO_KIEM_TRA.xlsx")) and os.path.exists(os.path.join(out, "points"))
-    assert not any(f.endswith(".dxf") for f in os.listdir(out))          # review writes no pattern
-    # fix without --confirm: proposal only
-    fx = os.path.join(TMP, "fx")
-    datpm.main(["fix", path] + common + ["--out", fx])
-    assert not os.path.exists(os.path.join(fx, "fixed.dxf"))
-    # fix --confirm: L corrected, base M untouched
-    assert datpm.main(["fix", path] + common + ["--out", fx, "--confirm"]) == 1     # base M still off
-    f = dxfio.read_graded(os.path.join(fx, "fixed.dxf"))
-    assert len(f.sizes) == 4 and dxfio.read_pattern(os.path.join(fx, "fixed.dxf")).sizes == ["M"]
-    assert max(geom.dist(x, y) for x, y in zip(f.get("FRONT", "M").boundary, ps.get("FRONT", "M").boundary)) < 0.01
-    res = measure.run(f, load("pom_map.json"), specmod.load(os.path.join(EX, "spec.csv")))
-    assert [r for r in res["rows"] if r["code"] == "A" and r["size"] == "L"][0]["status"] == "OK"
-    # with --fix-base the base is corrected too
-    assert datpm.main(["fix", path] + common + ["--out", fx + "b", "--confirm", "--fix-base"]) == 0
-    assert open(path, "rb").read() == before                                     # source file never changed
-
-
-
-def test_output_keeps_sizes_nested():
-    """A written pattern is base size + rules (one piece per pattern in the CAD), rebuilt point for point;
-    sizes are split into separate pieces only on request."""
-    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+def test_written_pattern_rebuilds_every_size():
+    ps, pm, sp, out, info = _grade()
     d = os.path.join(TMP, "nested")
-    assert datpm.main(["repair", os.path.join(EX, "tee_graded.dxf"), "--out", d]) == 0
-    assert sorted(f for f in os.listdir(d) if f.endswith((".dxf", ".rul"))) == ["repaired.dxf", "repaired.rul"]
-    raw = dxfio.read_pattern(os.path.join(d, "repaired.dxf"))
-    assert raw.sizes == [ps.sample_size or "M"] and len(raw.pieces) == len(ps.piece_names())
-    back = dxfio.read_graded(os.path.join(d, "repaired.dxf"))
-    assert back.sizes == ps.sizes
-    for p in ps.pieces:
+    os.makedirs(d)
+    rul, fails = dxfio.write_graded(out, os.path.join(d, "p.dxf"), base="M")
+    assert not fails and os.path.exists(rul)
+    back = dxfio.read_graded(os.path.join(d, "p.dxf"))
+    assert back.sizes == out.sizes
+    for p in out.pieces:
         q = back.get(p.name, p.size)
         assert max(geom.dist(x, y) for x, y in zip(p.boundary, q.boundary)) < 0.05, (p.name, p.size)
-        assert len(q.notches) == len(p.notches)
         assert all(geom.dist(n["pt"], m["pt"]) < 0.05 for n, m in zip(p.notches, q.notches))
-    # check reads base + .rul next to it as the full size set
-    assert datpm.main(["check", os.path.join(d, "repaired.dxf"), "--spec", os.path.join(EX, "spec.csv"),
-                       "--map", os.path.join(EX, "pom_map.json"), "--out", d + "c"]) == 0
-    # split only on request
-    assert datpm.main(["repair", os.path.join(EX, "tee_graded.dxf"), "--out", d + "s", "--split-sizes"]) == 0
-    assert os.path.exists(os.path.join(d + "s", "repaired_tach_size.dxf"))
+
+
+# ---------------------------------------------------------------- report in the customer's unit
+def test_excel_compares_in_inch_fractions():
+    from model import frac, show_spec
+    assert frac(20.5) == "20 1/2" and frac(-0.0625, signed=True) == "-1/16" and frac(0.0001) == "0"
+    assert show_spec("20.5", 20.5, "in") == "20 1/2" and show_spec("20 1/2", 20.5, "in") == "20 1/2"
+    rows = []
+    for r in open(os.path.join(EX, "spec.csv"), encoding="utf-8").read().splitlines():
+        c = r.split(",")
+        if len(c) > 3 and c[0] not in ("POM", ""):
+            c = c[:2] + ["1/4"] + [frac(round(float(v) / 2.54 * 8) / 8) for v in c[3:]]
+        rows.append(",".join(c))
+    sp = os.path.join(TMP, "spec_in.csv")
+    open(sp, "w", encoding="utf-8").write("\n".join(rows).replace("(cm)", "(inch)") + "\n")
+    out = os.path.join(TMP, "inch")
+    datpm.main(["check", os.path.join(EX, "tee_graded.dxf"), "--spec", sp, "--map", os.path.join(EX, "pom_map.json"), "--out", out])
+    import zipfile
+    z = zipfile.ZipFile(os.path.join(out, "BAO_CAO_KIEM_TRA.xlsx"))
+    wb = z.read("xl/workbook.xml").decode()
+    assert "So sanh thong so" in wb
+    sheet = z.read("xl/worksheets/sheet1.xml").decode()
+    assert "M (gốc) Khách" in sheet and "20 1/2" in sheet and "±1/4" in sheet
+    assert "20.5" not in sheet
+
+
+# ---------------------------------------------------------------- customer's base size + RUL
+def _customer(d, err=0.0, chinese=False):
+    """A customer's pattern the way a CAD system sends it: base size M + a RUL of its own format
+    (other header, 3 decimals, 2 sizes per line, rules on the corners only, one shared 0,0 rule).
+    err: mm added to the x of the front underarm rule at L and XL (a wrong rule)."""
+    os.makedirs(d, exist_ok=True)
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_graded.dxf"))
+    sizes, base = ps.sizes, "M"
+    from model import PatternSet
+    out = PatternSet()
+    out.style, out.sample_size, out.sizes, out.grade_table = "TEE", base, [base], "CUST"
+    rules, rid, bad = {"1": {s: (0.0, 0.0) for s in sizes}}, 1, None
+    for n in ps.piece_names():
+        b = ps.get(n, base)
+        q = b.transformed(lambda t: t)
+        q.grade = {}
+        for k in sorted(b.turn):
+            dl = {s: geom.sub(ps.get(n, s).boundary[k], b.boundary[k]) for s in sizes}
+            if all(abs(v[0]) < 1e-6 and abs(v[1]) < 1e-6 for v in dl.values()):
+                q.grade[k] = "1"
+                continue
+            rid += 1
+            q.grade[k], rules[str(rid)] = str(rid), dl
+        for nn in q.notches:
+            nn.pop("rule", None)
+        out.pieces.append(q)
+        if chinese:
+            q.name = {"FRONT": "前片", "BACK": "后片", "SLEEVE": "袖子"}[n]
+        if n == "FRONT":
+            k = max((k for k in q.grade if q.grade[k] != "1"), key=lambda k: q.boundary[k][0])
+            bad = q.grade[k]
+    for s in ("L", "XL"):
+        rules[bad][s] = (rules[bad][s][0] + err, rules[bad][s][1])
+    if chinese:
+        out.encoding = "gbk"
+    dxf = os.path.join(d, "cust.dxf")
+    dxfio.write_pattern(out, dxf, unit="mm", sizes=[base], with_grade=True)
+    L = ["ASTM/D13Proposal 1 VERSION: D 13.1", "PRODUCT: TEE", "UNITS: METRIC", "GRADE RULE TABLE: CUST",
+         "NUMBER OF SIZES: %d" % len(sizes), "SIZE LIST: " + " ".join(sizes), "SAMPLE SIZE: " + base]
+    for r in sorted(rules, key=int):
+        vals = ["%.3f,%.3f" % rules[r][s] for s in sizes]
+        L += ["RULE: DELTA %s" % r, "  ".join(vals[:2]), "  ".join(vals[2:])]
+    open(os.path.join(d, "cust.rul"), "w", newline="\r\n").write("\n".join(L + ["END"]) + "\n")
+    return dxf, bad
+
+
+def _rul_blocks(path):
+    out, cur = {}, None
+    for l in open(path, encoding="latin-1").read().splitlines():
+        if l.startswith("RULE"):
+            cur = l.split()[-1]
+            out[cur] = []
+        elif l.startswith("END"):
+            cur = None
+        elif cur:
+            out[cur] += [float(v) for x in l.split() for v in x.split(",")]
+    return out
+
+
+def test_grade_keeps_customer_rul_fixes_wrong_rule():
+    d = os.path.join(TMP, "cust1")
+    dxf, bad = _customer(d, err=5.0)
+    out = os.path.join(d, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]
+    assert datpm.main(["grade", dxf] + args) == 0
+    # the output IS the customer's file: same DXF bytes, same RUL header and rule numbers
+    assert open(os.path.join(out, "cust_DATPM.dxf"), "rb").read() == open(dxf, "rb").read()
+    a = open(os.path.join(d, "cust.rul"), encoding="latin-1").read().splitlines()
+    b = open(os.path.join(out, "cust_DATPM.rul"), encoding="latin-1").read().splitlines()
+    assert len(a) == len(b) and a[:7] == b[:7] and [l for l in a if l.startswith("RULE")] == [l for l in b if l.startswith("RULE")]
+    # the wrong rule is the one corrected (back about 5 mm at L and XL); the base never changes
+    ra, rb = _rul_blocks(os.path.join(d, "cust.rul")), _rul_blocks(os.path.join(out, "cust_DATPM.rul"))
+    assert rb[bad][2:4] == [0.0, 0.0]
+    assert 4.0 < ra[bad][4] - rb[bad][4] < 5.5 and 4.0 < ra[bad][6] - rb[bad][6] < 5.5, (ra[bad], rb[bad])
+    others = max(abs(x - y) for r in ra if r != bad for x, y in zip(ra[r], rb[r]))
+    assert others < 0.6, others
+    rep = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+    assert "Quy tắc đã chỉnh" in rep and "là file của khách" in rep
+
+
+def test_grade_keeps_a_correct_rul_untouched():
+    d = os.path.join(TMP, "cust2")
+    dxf, bad = _customer(d, err=0.0)
+    pm = load("pom_map.json")
+    for sd in pm["seams"]:
+        if "cap" in sd["name"].lower():
+            sd["grade"] = False     # the corner-only rules of this example move the cap curve a little
+    mp = os.path.join(d, "map.json")
+    json.dump(pm, open(mp, "w", encoding="utf-8"))
+    out = os.path.join(d, "out")
+    datpm.main(["grade", dxf, "--spec", os.path.join(EX, "spec.csv"), "--map", mp, "--out", out])
+    assert open(os.path.join(out, "cust_DATPM.rul"), "rb").read() == open(os.path.join(d, "cust.rul"), "rb").read()
+    assert open(os.path.join(out, "cust_DATPM.dxf"), "rb").read() == open(dxf, "rb").read()
+
+
+def test_grade_adds_a_spec_size_missing_from_the_rul_and_rename_keeps_the_format():
+    d = os.path.join(TMP, "cust3")
+    dxf, bad = _customer(d, err=0.0, chinese=True)
+    pm = load("pom_map.json")
+    pm["aliases"] = {"FRONT": "前片", "BACK": "后片", "SLEEVE": "袖子"}
+    mp = os.path.join(d, "map.json")
+    json.dump(pm, open(mp, "w", encoding="utf-8"), ensure_ascii=False)
+    rows = open(os.path.join(EX, "spec.csv"), encoding="utf-8").read().splitlines()
+    hdr = next(i for i, r in enumerate(rows) if ",XL" in r)
+    new = []
+    for i, r in enumerate(rows):
+        c = r.split(",")
+        if i == hdr:
+            c.append("XXL")
+        elif i > hdr and len(c) > 4 and c[-1]:
+            c.append("%g" % (2 * float(c[-1]) - float(c[-2])))
+        new.append(",".join(c))
+    sp = os.path.join(d, "spec.csv")
+    open(sp, "w", encoding="utf-8").write("\n".join(new) + "\n")
+    out = os.path.join(d, "out")
+    args = ["--spec", sp, "--map", mp, "--out", out]
+    datpm.main(["grade", dxf] + args)
+    rul = open(os.path.join(out, "cust_DATPM.rul"), encoding="latin-1").read()
+    assert "SIZE LIST: S M L XL XXL" in rul and "NUMBER OF SIZES: 5" in rul and "D 13.1" in rul
+    g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
+    assert g.sizes == ["S", "M", "L", "XL", "XXL"]
+    res = measure.run(g, pm, specmod.load(sp), ["XXL"])
+    assert all(r["status"] in ("OK", "WARN") for r in res["rows"]), [(r["code"], r["diff_mm"]) for r in res["rows"]]
+    # rename: only the piece name texts change in the customer's DXF, the RUL stays as it is
+    before = open(os.path.join(out, "cust_DATPM.rul"), "rb").read()
+    dbefore = open(os.path.join(out, "cust_DATPM.dxf"), "rb").read()
+    assert datpm.main(["rename", dxf, "--out", out]) == 0
+    assert open(os.path.join(out, "cust_DATPM.rul"), "rb").read() == before
+    g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
+    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL", "XXL"]
+    a = dbefore.splitlines()
+    b = open(os.path.join(out, "cust_DATPM.dxf"), "rb").read().splitlines()
+    assert len(a) == len(b) and [x for x, y in zip(a, b) if x != y] == [x for x in a if b"Piece Name" in x]
 
 
 if __name__ == "__main__":

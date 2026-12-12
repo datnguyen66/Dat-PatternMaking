@@ -270,3 +270,47 @@ def size_key(s):
 
 def sort_sizes(sizes):
     return sorted(sizes, key=size_key)
+
+
+# ---------------------------------------------------------------- display in the customer's unit
+def frac(v, den=16, signed=False):
+    """Inch value as a garment fraction: 20.5 -> '20 1/2', -0.0625 -> '-1/16' (nearest 1/den)."""
+    if v is None:
+        return "-"
+    n = int(round(abs(v) * den))
+    whole, r = divmod(n, den)
+    g = math.gcd(r, den) if r else den
+    s = str(whole) if whole else ""
+    if r:
+        s += (" " if whole else "") + "%d/%d" % (r // g, den // g)
+    if not s:
+        return "0"
+    if v < 0:
+        return "-" + s
+    return ("+" + s) if signed else s
+
+
+def show(mm, unit, den=16, signed=False):
+    """A length in the spec unit: inch as a fraction, cm/mm as a short decimal."""
+    if mm is None:
+        return "-"
+    u = norm_unit(unit)
+    v = from_mm(mm, u)
+    if u == "in":
+        return frac(v, den, signed)
+    s = ("%+.2f" if signed else "%.2f") % v if u == "cm" else ("%+.1f" if signed else "%.1f") % v
+    if "." in s:
+        s = s.rstrip("0").rstrip(".")
+    return "0" if s in ("+0", "-0", "") else s
+
+
+def show_spec(raw, value, unit, den=16):
+    """A spec cell as the customer wrote it; a decimal inch from Excel (20.5) becomes 20 1/2."""
+    if value is None:
+        return "-"
+    raw = str(raw if raw is not None else "").strip()
+    if norm_unit(unit) == "in":
+        if "/" in raw or any(ch in raw for ch in "¼½¾⅛⅜⅝⅞"):
+            return raw
+        return frac(value, max(den, 64)) if abs(value * den - round(value * den)) > 1e-6 else frac(value, den)
+    return raw or ("%g" % value)

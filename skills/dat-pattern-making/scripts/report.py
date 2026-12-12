@@ -9,6 +9,8 @@ from model import from_mm, fmt
 
 PALETTE = ["#1f77b4", "#d62728", "#2ca02c", "#9467bd", "#ff7f0e", "#17becf", "#8c564b", "#e377c2",
            "#7f7f7f", "#bcbd22", "#393b79", "#ad494a"]
+STATUS_FILL = {"ĐẠT": 2, "OK": 2, "Trong dung sai": 3, "Cảnh báo": 3, "WARN": 3, "LỆCH": 4, "LỖI": 4, "FAIL": 4,
+               "Không đo được": 4, "ERR": 4}
 MARK = {"OK": "OK", "WARN": "! WARN", "FAIL": "!! FAIL", "ERR": "!! ERR", "INFO": "-"}
 
 
@@ -227,7 +229,9 @@ def write_xlsx(path, sheets):
                 ref = "%s%d" % (col_letter(j), i)
                 st = 1 if i == 1 else 0
                 sv = str(v).split()[-1] if isinstance(v, str) and v.strip() else ""
-                if i > 1 and sv in fills and (v in fills or str(v).strip().endswith(sv)):
+                if i > 1 and isinstance(v, str) and v.strip() in STATUS_FILL:
+                    st = STATUS_FILL[v.strip()]
+                elif i > 1 and sv in fills and (v in fills or str(v).strip().endswith(sv)):
                     st = fills[sv]
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     x.append('<c r="%s" s="%d"><v>%s</v></c>' % (ref, 5 if st == 0 else st, repr(float(v))))

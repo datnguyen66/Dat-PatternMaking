@@ -2,7 +2,7 @@
 
 Nhảy size là **phân bổ bước nhảy của thông số thành phẩm cho các điểm góc của rập**, theo hai trục: X ngang canh sợi, Y dọc canh sợi. Có một điểm gốc đứng yên. Mỗi điểm góc dời (dx, dy) cho mỗi bước nhảy; các điểm cong dời theo tỷ lệ giữa hai điểm góc.
 
-Engine làm phần số học: cộng dồn từ size gốc, bước nhảy không đều, nội suy đường cong, đường may, bấm, xuất DXF/RUL. Phần **quyết định phân bổ** (bước nhảy ngực chia cho điểm nào, bao nhiêu) là kiến thức nghề, tóm tắt dưới đây.
+`grade` làm việc này **tự động từ bảng thông số**: không cần viết quy tắc. Các phần dưới đây là kiến thức nghề để đọc kết quả, viết map đúng và nhận ra bảng thông số bất thường.
 
 ## 1. Các khái niệm
 
@@ -110,38 +110,30 @@ p, q ≈ 0,5–0,6 (phần ra sườn). Đặt trong `vars`, chỉnh cho khớp 
 | CF/CB lai | 0 | −Δ(dài váy) |
 | Ly | dời ra theo tỷ lệ, độ rộng giữ nguyên | đầu ly −Δ(hạ ly) |
 
-## 8. Viết quy tắc trong file
+## 8. Engine `grade` nhảy size thế nào
 
-Mỗi giá trị dx/dy là:
-- một số (bước nhảy cố định, đơn vị file quy tắc),
-- một biểu thức dùng **mã POM của spec** (mỗi mã là bước nhảy của POM đó ở bước đang tính) và các biến `vars`,
-- một danh sách, mỗi bước một giá trị (`[0.5, 0.5, 0.75]` cho S→M, M→L, L→XL),
-- hoặc `{"default": ..., "L-XL": ...}` để ghi đè một bước.
+1. **Kiểm tra trước khi nhảy.** Bảng thông số (bước nhảy đổi dấu, nhảy giật, thiếu giá trị), rập (gai nhọn, vòng tự cắt, điểm trùng, thiếu canh sợi, ít điểm góc), map (POM không đo được, đường may size gốc lệch, chi tiết không có POM). Còn LỖI thì dừng.
+2. **Điểm điều khiển.** Mọi điểm góc và mọi điểm có tên trong map. Điểm trên cạnh gập chỉ dời dọc theo cạnh gập. Điểm `zero` (mặc định: điểm góc thấp nhất trên cạnh gập) đứng yên.
+3. **Mục tiêu cho từng size.** POM = giá trị đo trên size gốc + bước nhảy của bảng thông số (cộng co rút); đường may = chênh lệch size gốc + thay đổi cử động. Size gốc lệch thông số thì độ lệch đó giữ nguyên ở mọi size: engine không sửa size gốc.
+4. **Giữ dáng.** Góc tại mỗi điểm góc giữ như size gốc; phần dời của mỗi chi tiết gần với một phép co giãn đều (affine); bước nhảy giữa các size đều nhau (size sau nối tiếp bước của size trước); dời càng ít càng tốt.
+5. **Giải** bằng bình phương tối thiểu (Levenberg–Marquardt), các chi tiết may với nhau giải cùng nhau. Nhảy từ size gốc ra hai phía, từng size một.
+6. **Đường cong** giữa hai điểm điều khiển đi theo phép đồng dạng của dây cung: dáng cong của size gốc giữ nguyên, chỉ co giãn và xoay. Bấm, đường may, đường trong, lỗ khoan, canh sợi đi theo.
+7. **Kiểm tra sau khi nhảy.** Đo lại rập đã ghi (đọc lại DXF + RUL), đi đường may, so dáng với size gốc.
 
-Ví dụ thân trước, điểm gốc CF lai (từ `examples/basic-tee/grade_rules.json`):
+## 8b. Khách gửi size gốc + RUL
 
-```json
-"FRONT": {"rules": {
-  "CF_HEM":   {"dx": 0,     "dy": 0},
-  "SIDE_HEM": {"dx": "F/2", "dy": 0},
-  "UA":       {"dx": "A/2", "dy": "B - AD"},
-  "SP":       {"dx": "C/2", "dy": "B"},
-  "SNP":      {"dx": "D/2", "dy": "B"},
-  "CF_NECK":  {"dx": 0,     "dy": "B - E"}}}
-```
+Mặc định `grade` giữ RUL của khách: size đạt thông số giữ nguyên từng con số; size lệch thì chỉnh ít quy tắc nhất cho tới khi mọi POM và đường may đạt. Khi nhiều cách chỉnh cùng đạt, chọn cách làm bước nhảy giống các size khác của khách (size đầu tiên ra khỏi size gốc so với size đối xứng bên kia; các size sau giữ phần chỉnh của size trước, vì quy tắc sai thường sai liên tục). Phần chỉnh dưới 0,1 mm giữ số của khách. File xuất ra là file của khách (DXF giữ nguyên, RUL giữ định dạng), CAD đọc file khách thì đọc được file này. `--regrade` bỏ RUL và nhảy lại theo mục 8.
 
-A = 1/2 ngực, B = dài áo, C = rộng vai, D = rộng cổ, E = hạ cổ trước, F = 1/2 lai, AD = hạ nách (`vars`). Mã POM có ký tự lạ (`"POM 101"`) dùng dạng đã chuẩn hoá: thay ký tự không phải chữ/số bằng `_`, thêm `P_` nếu bắt đầu bằng số (`P_101`), hoặc dùng mã gốc nếu là tên hợp lệ.
+Đọc bảng **Quy tắc đã chỉnh**: một quy tắc dời vài mm ở mọi size lớn (hoặc nhỏ) là quy tắc khách nhập sai. Nhiều quy tắc dời dưới 0,5 mm quanh một đường cong (nách, đầu tay) là để đường may khớp: RUL của khách chỉ có quy tắc ở điểm góc nên đường cong nội suy dài/ngắn hơn một chút.
 
-## 9. Kiểm tra sau khi nhảy (bắt buộc)
+## 9. Kiểm tra sau khi nhảy (bắt buộc đọc)
 
-`grade` tự chạy kiểm tra. Đọc:
-1. **POM mọi size**: OK. Một POM lệch tăng dần theo size nghĩa là rule sai hệ số (quên chia 2, chia 4).
-2. **Grading increments**: bước nhảy rập = bước nhảy spec × co rút.
-3. **Đi đường may mọi size**: sườn, vai, giàng, đáy, cổ/tra cổ, đầu tay/vòng nách (cử động hợp lý và đều).
-4. **Nest**: các size không cắt nhau bất thường (đường viền giao nhau chỉ hợp lý ở chỗ có POM không nhảy); bước nhảy đều; không có điểm "đi lùi".
-5. **Điểm góc chưa có quy tắc**: báo FAIL (và `grade_report.json` → `unruled_turns`). Cho mọi điểm góc một rule, kể cả `0, 0`.
-7. **Hiệu chỉnh tự động**: mục "Automatic correction". Size gốc phải dời điểm nghĩa là rập gốc lệch thông số; mọi size phải dời giống nhau nghĩa là cùng nguyên nhân đó. Một size dời khác hẳn các size còn lại thì xem lại bước nhảy của size đó trong spec (size break, lỗi gõ). Chi tiết: `auto-correction.md`.
-6. **Đường cong**: nội suy tỷ lệ giữ dáng đường cong của size gốc. Với size rất xa size gốc (3XL từ M), xem lại vòng nách, cổ, đáy trên SVG; nếu cần, đặt thêm điểm có rule ở giữa đường cong (biến điểm cong thành điểm nhảy).
+1. **POM mọi size**: ĐẠT. POM "chưa đạt" ở size xa: xem bước nhảy trong bảng thông số và xem POM đó có mâu thuẫn với POM khác không (ví dụ dài tay và dài vai + tay cùng điều khiển một điểm).
+2. **Bước nhảy rập** = bước nhảy thông số × co rút.
+3. **Đi đường may mọi size**: sườn, vai, giàng, đáy, cổ, đầu tay/vòng nách.
+4. **Dáng**: góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt là LỖI; đường cong xoay > 10° là cảnh báo; điểm "đi lùi" giữa hai size là cảnh báo. Xem `hinh/chong_size_<chi tiết>.svg`: các size phải chồng đều, song song.
+5. **Chi tiết không nhảy**: chi tiết không có POM và không có đường may nối với chi tiết đã nhảy thì giữ nguyên size gốc ở mọi size. Thêm POM hoặc `seams` nếu chi tiết đó phải nhảy.
+6. Muốn đổi kết quả: sửa map (thêm điểm có tên giữa đường cong dài, khai báo `zero`, đặt `"grade": false` cho POM tham khảo) rồi chạy lại `grade`.
 
 ## 10. Tham khảo bước nhảy thông dụng (chỉ để đối chiếu)
 

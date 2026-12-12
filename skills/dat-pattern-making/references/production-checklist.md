@@ -39,7 +39,7 @@
 ## E. Bộ nhảy size (nest)
 
 - [ ] Đủ mảnh ở mọi size **[auto]**.
-- [ ] Các size chồng nhau đều, không giao cắt bất thường **[auto: INFO]**, xem `nest_<mảnh>.svg`.
+- [ ] Các size chồng nhau đều, không giao cắt bất thường **[auto: INFO]**, xem `hinh/chong_size_<chi tiết>.svg`.
 - [ ] Không có điểm "đi lùi" khi nhảy **[auto]**.
 - [ ] Diện tích tăng theo size **[auto]**.
 
@@ -48,5 +48,5 @@
 - [ ] DXF giữ size lồng nhau: `.dxf` size gốc + `.rul` cùng tên, mở trong CAD ra một chi tiết cho mỗi rập. Không tách size nếu khách không yêu cầu.
 - [ ] Đã mở thử trong CAD đích: đơn vị, tên mảnh, số lượng, bấm, canh sợi, đủ size.
 - [ ] In thử 1:1 ô 10 cm (SVG hoặc plotter) nếu giao rập giấy.
-- [ ] `report.xlsx` + `report.md` + danh sách giả định gửi kèm.
+- [ ] `BAO_CAO_KIEM_TRA.xlsx` + `.md` + `NHAT_KY.md` + danh sách giả định gửi kèm.
 - [ ] Lưu trữ: file gốc của khách, file đã sửa, báo cáo, có ngày và phiên bản.

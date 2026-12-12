@@ -1,26 +1,31 @@
 #!/usr/bin/env python3
-"""Dat-PatternMaking command line: check production patterns against a customer spec and grade them.
+"""Dat-PatternMaking: check a production pattern against the customer's spec sheet and grade it
+from that spec. One working folder, one working pattern.
 
-  datpm.py review   pattern.dxf --spec s.xlsx [--map m.json]   FIRST STEP: inspect + spec + points + check,
-                                                     one report (Vietnamese) + a fix proposal NOT applied
-  datpm.py inspect  pattern.dxf                      what is in the file (pieces, sizes, layers, units)
-  datpm.py points   pattern.dxf --piece FRONT        numbered points of a piece, to name landmarks
-  datpm.py spec     spec.xlsx                        read and sanity-check the customer spec
-  datpm.py check    pattern.dxf --map m.json --spec spec.xlsx    full QA report (POM, grading, seams, integrity)
-  datpm.py grade    base.dxf --rules g.json --spec spec.xlsx     clean the base, grade it, fit every size
-                                                     to the spec (default), export DXF/RUL, re-check
-  datpm.py expand   base.dxf --rul file.rul          build all sizes from a base DXF + RUL table
-  datpm.py rules    graded.dxf                       extract grade rules from a graded nest + nest checks
-  datpm.py adjust   pattern.dxf --map m.json --moves fix.json [--spec s.xlsx]   correct points, re-check
-  datpm.py repair   pattern.dxf                      clean duplicate points, spikes, small loops, stray notches
-  datpm.py fix      pattern.dxf --map m.json --spec s.xlsx [--rules g.json]   move grade points of every size
-                                                     until each POM equals the spec and each seam walks
-  datpm.py export   pieces.json --format dxf|svg     write pieces again (AAMA DXF, SVG)
-  datpm.py selftest                                  run the built-in test
+  datpm.py review  rap.dxf --spec thongso.xlsx [--map pom_map.json]
+        FIRST STEP. Reads the pattern and the spec, numbers the points, measures every POM and
+        checks the pattern before grading. Writes BAO_CAO_KIEM_TRA.md/.xlsx. Changes nothing.
+  datpm.py check   rap.dxf --spec thongso.xlsx --map pom_map.json
+        Measure the working pattern (the graded / renamed one when there is one) against the spec.
+  datpm.py grade   rap.dxf --spec thongso.xlsx --map pom_map.json [--base M]
+        Grade the working pattern from the customer's spec (every POM gets the spec increment),
+        keeping the shape of the base size. The base size is never changed. Re-measures.
+  datpm.py rename  rap.dxf [--name-map ten.json]
+        Piece names in Vietnamese without accents, upper case, joined (THANTRUOC), in the working
+        pattern.
+  datpm.py inspect rap.dxf | points rap.dxf [--piece X] | spec thongso.xlsx
+  datpm.py selftest
 
-Python 3.9+, standard library only. Exit code 1 when a check is NOT READY.
+Working folder: --out (default: the folder "out" next to the pattern file). It holds ONE working
+pattern <name>_DATPM.dxf + <name>_DATPM.rul (all sizes nested on one piece), the last report
+BAO_CAO_KIEM_TRA.md/.xlsx, NHAT_KY.md (what was done, when), hinh/ (pictures) and
+datpm_state.json. Every command reads the working pattern when there is one: grade, check and
+rename always go on from the last result. --new starts again from the original file.
+
+Python 3.9+, standard library only. Exit code 1 when the pattern is NOT READY.
 """
 import argparse
+import datetime
 import json
 import os
 import sys
@@ -33,145 +38,170 @@ import dxfio  # noqa: E402
 import geom  # noqa: E402
 import grade  # noqa: E402
 import measure  # noqa: E402
+import model  # noqa: E402
 import names  # noqa: E402
-import repair  # noqa: E402
 import report  # noqa: E402
-import solve  # noqa: E402
+import specgrade  # noqa: E402
 import spec as specmod  # noqa: E402
-from model import PatternSet, fmt, from_mm, norm_unit  # noqa: E402
+from model import fmt, norm_unit, show, show_spec, to_mm  # noqa: E402
 
-
-def load_pattern(path, a):
-    lm = None
-    if getattr(a, "layer_map", None):
-        with open(a.layer_map, encoding="utf-8") as f:
-            lm = json.load(f)
-    sizes = [s.strip() for s in a.sizes.split(",")] if getattr(a, "sizes", None) else None
-    if str(path).lower().endswith(".json"):
-        ps = PatternSet.load(path)
-        ps.meta.setdefault("file", path)
-        if sizes:
-            ps.order_sizes(sizes)
-        return ps
-    if getattr(a, "no_rul", False):
-        ps = dxfio.read_pattern(path, layer_map=lm, units=getattr(a, "units", None), size_list=sizes,
-                                encoding=getattr(a, "encoding", None))
-    else:
-        ps = dxfio.read_graded(path, rul=getattr(a, "rul", None), layer_map=lm, units=getattr(a, "units", None),
-                               size_list=sizes, encoding=getattr(a, "encoding", None))
-        if ps.meta.get("rul"):
-            print("Base size + grade rule table %s: sizes %s rebuilt from the rules" % (os.path.basename(ps.meta["rul"]), ", ".join(ps.sizes)))
-    if any(ord(ch) > 127 for p in ps.pieces for ch in p.name):
-        print("Text encoding of the DXF: %s (%s)" % (ps.meta.get("encoding"), ps.meta.get("encoding_how")))
-    if not getattr(a, "keep_names", False):
-        mapping, notes = names.rename_pieces(ps, names.load_glossary(getattr(a, "name_map", None)))
-        if mapping:
-            ps.meta["renamed"] = mapping
-            print("Piece names in Vietnamese (no accents): %s" % ", ".join(
-                "%s -> %s" % (names.rescue_mojibake(o), n) for o, n in mapping.items()))
-        for n in notes:
-            print("  ! " + n)
-    return ps
-
-
-def outdir(a, default):
-    d = a.out or default
-    os.makedirs(d, exist_ok=True)
-    return d
-
-
-# ---------------------------------------------------------------- inspect
-def cmd_inspect(a):
-    ps = load_pattern(a.file, a)
-    u = norm_unit(a.unit or "cm")
-    print("File: %s" % a.file)
-    print("DXF unit: %s (%s)" % (ps.source_unit, ps.units_note))
-    print("Style: %s | sample size: %s | grade table: %s" % (ps.style or "-", ps.sample_size or "-", ps.grade_table or "-"))
-    print("Layers: %s" % ", ".join("%s%s" % (l, "=" + dxfio.LAYER_NAMES[int(l)] if l.isdigit() and int(l) in dxfio.LAYER_NAMES else "") for l in ps.meta.get("layers", [])))
-    print("Sizes (%d): %s" % (len(ps.sizes), ", ".join(ps.sizes)))
-    print("Pieces (%d names, %d piece-sizes)" % (len(ps.piece_names()), len(ps.pieces)))
-    print()
-    head = ["Piece", "Size", "Qty", "Mat", "Pts", "Turn", "Notch", "Grade#", "Sew", "Grain", "Perim " + u, "Area cm2", "W x H " + u]
-    rows = []
-    for nm in ps.piece_names():
-        for p in sorted(ps.by_name(nm), key=lambda p: ps.sizes.index(p.size) if p.size in ps.sizes else 0):
-            fb = p.framed_boundary()
-            bb = geom.bbox(fb)
-            rows.append([p.name, p.size, p.qty or "-", p.material or "-", len(p.boundary), len(p.turn), len(p.notches),
-                         len(p.grade), len(p.sew), "yes" if p.grain else "NO", fmt(p.perimeter(), u),
-                         "%.1f" % (p.area() / 100), "%s x %s" % (fmt(bb[2] - bb[0], u), fmt(bb[3] - bb[1], u))])
-    widths = [max(len(str(r[i])) for r in rows + [head]) for i in range(len(head))]
-    print("  ".join(str(h).ljust(w) for h, w in zip(head, widths)))
-    for r in rows:
-        print("  ".join(str(c).ljust(w) for c, w in zip(r, widths)))
-    if ps.warnings:
-        print("\nWarnings:")
-        for w in ps.warnings:
-            print("  ! " + w)
-    if ps.rules:
-        print("\nRUL table loaded: %d rules" % len(ps.rules))
-    d = outdir(a, "out_inspect")
-    ps.save(os.path.join(d, "pieces.json"))
-    for nm in ps.piece_names():
-        pcs = sorted(ps.by_name(nm), key=lambda p: ps.sizes.index(p.size) if p.size in ps.sizes else 0)
-        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), pcs, title="%s: %s" % (nm, ", ".join(p.size for p in pcs)))
-    print("\nWritten: %s/pieces.json and one nest_<piece>.svg per piece (1:1, grain vertical)" % d)
-    return 0
+STATE = "datpm_state.json"
+REPORT = "BAO_CAO_KIEM_TRA"
+ST_VI = {"OK": "ĐẠT", "WARN": "Trong dung sai", "FAIL": "LỆCH", "ERR": "Không đo được", "INFO": "-"}
+LV_VI = {"FAIL": "LỖI", "WARN": "Cảnh báo", "INFO": "Ghi chú", "FIXED": "Đã làm"}
 
 
 def safe(s):
     return "".join(c if c.isalnum() or c in "-_" else "_" for c in str(s))
 
 
-# ---------------------------------------------------------------- points
-def cmd_points(a):
-    ps = load_pattern(a.file, a)
-    u = norm_unit(a.unit or "cm")
-    names = [a.piece] if a.piece else ps.piece_names()
-    size = a.size or ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
-    d = outdir(a, "out_points")
-    for nm in names:
-        R = measure.Resolver(ps, {"unit": u, "points": {}, "poms": {}, "base_size": size})
-        try:
-            f = R.framed(nm, size)
-        except measure.MapError as e:
-            print("!! %s" % e)
-            continue
-        p = f["piece"]
-        pts = f["pts"]
-        cum = geom.cumulative(pts)
-        print("\n== %s size %s (%d points, frame: %s; coordinates in %s, Y = grain direction)" % (p.name, p.size, len(pts), f["frame"], u))
-        print("  idx  type   x         y         arc       angle  rule")
-        for i, q in enumerate(pts):
-            ty = "TURN" if i in p.turn else "curve"
-            if a.turns_only and ty != "TURN":
-                continue
-            print("  %-4d %-6s %-9s %-9s %-9s %-6.0f %s" % (i, ty, fmt(q[0], u), fmt(q[1], u), fmt(cum[i], u), geom.angle_at(pts, i), p.grade.get(i, "")))
-        for i, n in enumerate(f["notches"]):
-            print("  notch %-3d at (%s, %s) arc %s rule %s" % (i, fmt(n["pt"][0], u), fmt(n["pt"][1], u), fmt(n["s"], u), n.get("rule") or "-"))
-        ex = {}
-        for k, v in measure.DIRECTIONS.items():
-            n = (v[0] ** 2 + v[1] ** 2) ** 0.5
-            ex[k] = max(range(len(pts)), key=lambda i: pts[i][0] * v[0] / n + pts[i][1] * v[1] / n)
-        print("  extremes: " + ", ".join("%s=%d" % (k, v) for k, v in ex.items()))
-        report.svg_overlay(os.path.join(d, "points_%s_%s.svg" % (safe(p.name), safe(p.size))), [p], show_index=True,
-                           title="%s %s: point numbers (black = turn point)" % (p.name, p.size))
-    print("\nSVG with numbered points written to %s/" % d)
-    return 0
+# ---------------------------------------------------------------- the working folder
+class Work:
+    """The one output folder of a job and its one working pattern."""
+
+    def __init__(self, a):
+        src = os.path.abspath(a.file)
+        self.dir = os.path.abspath(a.out) if getattr(a, "out", None) else os.path.join(os.path.dirname(src), "out")
+        os.makedirs(self.dir, exist_ok=True)
+        self.path = os.path.join(self.dir, STATE)
+        self.state = {}
+        if os.path.exists(self.path) and not getattr(a, "new", False):
+            with open(self.path, encoding="utf-8") as f:
+                self.state = json.load(f)
+        pat = self.pattern_path()
+        if self.state.get("source") and src not in (self.state["source"], pat):
+            if pat and os.path.exists(pat):
+                raise ValueError("the folder %s already holds the working pattern of %s. Use another --out for %s, "
+                                 "or --new to start this folder again from it" % (self.dir, os.path.basename(self.state["source"]), a.file))
+            self.state = {}
+        self.state.setdefault("source", src)
+        self.state.setdefault("history", [])
+        self.state.setdefault("names", {})
+        self.from_source = bool(getattr(a, "from_source", False))
+
+    def pattern_path(self):
+        p = self.state.get("pattern")
+        return os.path.join(self.dir, p) if p else None
+
+    def current(self):
+        p = self.pattern_path()
+        if p and os.path.exists(p) and not self.from_source:
+            return p
+        return self.state["source"]
+
+    def is_working(self):
+        return self.current() != self.state["source"]
+
+    def stem(self):
+        return os.path.splitext(os.path.basename(self.state["source"]))[0]
+
+    def save_state(self):
+        with open(self.path, "w", encoding="utf-8") as f:
+            json.dump(self.state, f, ensure_ascii=False, indent=1)
+
+    def log(self, action, detail):
+        now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        self.state["history"].append({"time": now, "action": action, "detail": detail})
+        self.save_state()
+        log = os.path.join(self.dir, "NHAT_KY.md")
+        new = not os.path.exists(log)
+        with open(log, "a", encoding="utf-8") as f:
+            if new:
+                f.write("# Nhật ký: %s\n\nRập gốc: `%s`\n\n" % (self.stem(), self.state["source"]))
+            f.write("- %s **%s**: %s\n" % (now, action, detail))
+
+    def save_pattern(self, ps, action, detail, layer_map=None):
+        """Write THE working pattern: one file, sizes nested on one piece, never split.
+
+        When the pattern came as base size + RUL (the customer's), the output IS the customer's file:
+        the same DXF (geometry, layers, texts untouched; only rule labels and piece names change) and
+        the same RUL (header, rule numbers, number format), only the changed rule values rewritten.
+        So the CAD system that wrote the customer's file reads ours the same way. Otherwise: base size
+        with a rule on every point + an ASTM .rul. Returns issue rows; self.last_write tells which."""
+        name = self.stem() + "_DATPM.dxf"
+        path = os.path.join(self.dir, name)
+        tpl, trul = ps.meta.get("file"), ps.meta.get("rul")
+        self.last_write = None
+        if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1:
+            tmp = os.path.join(self.dir, ".datpm_tmp.dxf")
+            lmp = os.path.abspath(layer_map) if layer_map else (self.state.get("read") or {}).get("layer_map")
+            lm = None
+            if lmp and os.path.exists(lmp):
+                with open(lmp, encoding="utf-8") as f:
+                    lm = json.load(f)
+            try:
+                res = dxfio.write_like(ps, tmp, tpl, trul, ps.source_unit, base=ps.sample_size, layer_map=lm)
+            except (OSError, ValueError, KeyError, IndexError) as e:
+                print("  ! không ghi được theo định dạng file của khách (%s): ghi theo định dạng ASTM của skill" % e)
+                res = None
+            if res:
+                rul_t, notes, summ = res
+                os.replace(tmp, path)
+                os.replace(rul_t, os.path.splitext(path)[0] + ".rul")
+                self.last_write = {"mode": "customer", "notes": notes, "summary": summ}
+                self.state["pattern"] = name
+                old = self.state.get("read") or {}
+                self.state["read"] = {"units": ps.source_unit, "encoding": getattr(ps, "encoding", None), "layer_map": lmp or old.get("layer_map")}
+                self.log(action, detail + " → `%s` + `%s` (định dạng file của khách, chỉ đổi số trong RUL: %d quy tắc đổi giá trị, "
+                         "%d quy tắc tách, %d quy tắc thêm)" % (name, os.path.splitext(name)[0] + ".rul", len(summ["changed"]),
+                                                                 len(summ["split"]), len(summ["added"])))
+                return [{"level": "WARN", "piece": "DXF", "size": "", "msg": n} for n in notes]
+            for f in (tmp, os.path.splitext(tmp)[0] + ".rul"):
+                if os.path.exists(f):
+                    os.remove(f)
+        ou = "in" if ps.source_unit == "in" else "mm"
+        self.state["read"] = {}
+        self.last_write = {"mode": "astm"}
+        rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size)
+        if not rul:   # one size only: no rule table, remove an old one
+            old = os.path.splitext(path)[0] + ".rul"
+            if os.path.exists(old):
+                os.remove(old)
+        self.state["pattern"] = name
+        self.log(action, detail + " → `%s`%s" % (name, " + `%s`" % os.path.basename(rul) if rul else ""))
+        return [{"level": "FAIL" if ("cannot" in m or "not written" in m) else "WARN", "piece": m.split(":")[0], "size": "",
+                 "msg": "DXF output: " + m.split(":", 1)[1].strip()} for m in fails]
+
+    def sub(self, name):
+        d = os.path.join(self.dir, name)
+        os.makedirs(d, exist_ok=True)
+        return d
 
 
-# ---------------------------------------------------------------- spec
-def cmd_spec(a):
-    sp = specmod.load(a.file, unit=a.unit, sizes=a.sizes, sheet=a.sheet, header_row=a.header_row)
-    specmod.check(sp)
-    d = outdir(a, "out_spec")
-    specmod.save(sp, os.path.join(d, "spec.json"))
-    md = specmod.to_markdown(sp)
-    with open(os.path.join(d, "spec_check.md"), "w", encoding="utf-8") as f:
-        f.write(md)
-    print(md)
-    print("Written: %s/spec.json, %s/spec_check.md" % (d, d))
-    return 1 if any(i["level"] == "FAIL" for i in sp["issues"]) else 0
+def load_pattern(work, a):
+    path = work.current()
+    lm = None
+    if getattr(a, "layer_map", None):
+        with open(a.layer_map, encoding="utf-8") as f:
+            lm = json.load(f)
+    sizes = [s.strip() for s in a.sizes.split(",")] if getattr(a, "sizes", None) else None
+    src = not work.is_working()
+    if src and getattr(a, "no_rul", False):
+        ps = dxfio.read_pattern(path, layer_map=lm, units=getattr(a, "units", None), size_list=sizes, encoding=getattr(a, "encoding", None))
+    elif src:
+        ps = dxfio.read_graded(path, rul=getattr(a, "rul", None), layer_map=lm, units=getattr(a, "units", None),
+                               size_list=sizes, encoding=getattr(a, "encoding", None))
+    else:
+        ps = read_working(work)
+    inv = {new: old for old, new in work.state.get("names", {}).items()}
+    for p in ps.pieces:
+        if p.name in inv:
+            p.extra["original_name"] = inv[p.name]
+    ps.meta["file"] = path
+    print("Rập đang dùng: %s%s" % (path, " (rập làm việc)" if not src else " (rập gốc)"))
+    if ps.meta.get("rul"):
+        print("  size gốc + bảng nhảy %s: các size %s" % (os.path.basename(ps.meta["rul"]), ", ".join(ps.sizes)))
+    return ps
+
+
+def read_working(work, path=None):
+    """The working pattern, read the way it was written (customer's format: its unit, code page, layers)."""
+    rd = work.state.get("read") or {}
+    lm = None
+    if rd.get("layer_map") and os.path.exists(rd["layer_map"]):
+        with open(rd["layer_map"], encoding="utf-8") as f:
+            lm = json.load(f)
+    return dxfio.read_graded(path or work.pattern_path(), layer_map=lm, units=rd.get("units"), encoding=rd.get("encoding"))
 
 
 def load_spec(a):
@@ -183,564 +213,515 @@ def load_spec(a):
     return sp
 
 
-# ---------------------------------------------------------------- check
-LAST = {}   # results of the last run_check (used by review)
+def order_sizes(ps, sp):
+    if sp:
+        ps.sizes = [s for s in sp["sizes"] if s in ps.sizes] + [s for s in ps.sizes if s not in sp["sizes"]]
+    return ps.sizes
 
 
-def run_check(ps, pmap, sp, a, d, title="Pattern check", extra_issues=None, extra_md=""):
-    u = norm_unit(a.unit or (sp["unit"] if sp else pmap.get("unit", "cm")))
+def pick_base(ps, sp, a):
+    b = getattr(a, "base", None) or ps.sample_size
+    if b and (not sp or b in sp["sizes"]):
+        return str(b)
+    if len(ps.sizes) == 1 and sp and ps.sizes[0] in sp["sizes"]:
+        return ps.sizes[0]
+    if sp and len(ps.sizes) > 1:
+        both = [s for s in sp["sizes"] if s in ps.sizes]
+        if both:
+            return both[len(both) // 2]
+    if sp:
+        raise ValueError("the base size of the pattern (%s) is not a size of the spec (%s): give --base" % (b or ps.sizes, ", ".join(sp["sizes"])))
+    return str(b or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else ""))
+
+
+def as_base(ps, base):
+    """A single-size pattern whose size label is not a spec size (BASE, blank) is the base size."""
+    if len(ps.sizes) == 1 and ps.sizes[0] != base:
+        for p in ps.pieces:
+            p.size = base
+        ps.sizes = [base]
+    ps.sample_size = base
+    return ps
+
+
+# ---------------------------------------------------------------- report
+def unit_of(a, sp, pmap):
+    return norm_unit(getattr(a, "unit", None) or (sp["unit"] if sp else (pmap or {}).get("unit", "cm")))
+
+
+def tol_text(r, u, den):
+    lo, hi = r.get("tol_minus_mm"), r.get("tol_plus_mm")
+    if lo is None and hi is None:
+        return "-"
+    if lo is not None and hi is not None and abs(lo - hi) < 1e-9:
+        return "±" + show(lo, u, den)
+    return "-%s / +%s" % (show(lo, u, den), show(hi, u, den))
+
+
+def compare_tables(res, sp, u, den, sizes, base):
+    """Spec vs pattern: one wide sheet (a row per POM) and one long sheet (a row per POM and size).
+    Values in the spec unit; inch as fractions (20 1/2), as the customer writes them."""
+    spec = {p["code"].upper(): p for p in (sp or {}).get("poms", [])}
+    pmap = res["resolver"].m
+    by = {}
+    for r in res["rows"]:
+        by.setdefault(r["code"], {})[r["size"]] = r
+    wide_head = ["Mã POM", "Mô tả", "Dung sai"]
+    for s in sizes:
+        lab = s + (" (gốc)" if s == base else "")
+        wide_head += ["%s Khách" % lab, "%s Rập" % lab, "%s Lệch" % lab]
+    wide_head.append("Kết quả")
+    wide, long = [], []
+    for code, d in pmap.get("poms", {}).items():
+        rs = by.get(code, {})
+        p = spec.get(str(d.get("spec", code)).upper())
+        any_r = next(iter(rs.values()), {})
+        row = [code, any_r.get("desc", ""), tol_text(any_r, u, den)]
+        off = []
+        for s in sizes:
+            r = rs.get(s)
+            if r is None:
+                row += ["-", "-", "-"]
+                continue
+            sv = show_spec(p["raw"].get(s) if p and p.get("raw") else None, r.get("spec"), u, den) if p else "-"
+            if r.get("diff_mm") is not None and r.get("spec") is not None:
+                meas = show(to_mm(r["spec"], u) + r["diff_mm"], u, den)
+                dev = show(r["diff_mm"], u, den, signed=True)
+            else:
+                meas = show(r.get("measured_mm"), u, den) if r.get("measured_mm") is not None else "-"
+                dev = "-"
+            row += [sv, meas, dev]
+            if r.get("status") in ("FAIL", "ERR", "WARN"):
+                off.append("%s %s" % (s, ST_VI[r["status"]].lower()))
+            long.append([code, r.get("desc", ""), s + (" (gốc)" if s == base else ""), sv, meas, dev, tol_text(r, u, den),
+                         ST_VI.get(r.get("status"), "-")])
+        row.append("ĐẠT" if not off else "; ".join(off))
+        wide.append(row)
+    long_head = ["Mã POM", "Mô tả", "Size", "Thông số khách", "Đo trên rập", "Lệch", "Dung sai", "Kết quả"]
+    return (wide_head, wide), (long_head, long)
+
+
+def grading_table(res, u, den):
+    head = ["Mã POM", "Từ size", "Sang size", "Bước nhảy khách", "Bước nhảy rập", "Lệch", "Kết quả"]
+    rows = [[r["code"], r["from"], r["to"], show(r.get("spec_inc_mm"), u, den, True), show(r["measured_inc_mm"], u, den, True),
+             show(r.get("diff_mm"), u, den, True), ST_VI.get(r["status"], "-") if r["status"] != "WARN" else "Cảnh báo"]
+            for r in res["grade"]]
+    return head, rows
+
+
+def seam_rows(res, u, den):
+    head = ["Đường may", "Size", "Cạnh A", "Cạnh B", "Cử động", "Lệch", "Kết quả"]
+    rows = [[r["name"], r["size"], show(r.get("a_mm"), u, den), show(r.get("b_mm"), u, den), show(r.get("ease_mm"), u, den),
+             show(r.get("diff_mm"), u, den, True) if r.get("diff_mm") is not None else r.get("error", ""),
+             {"OK": "ĐẠT", "FAIL": "LỆCH", "ERR": "Không đo được"}.get(r["status"], r["status"])] for r in res["seams"]]
+    return head, rows
+
+
+def issue_rows(issues):
+    return ["Mức", "Chi tiết", "Size", "Nội dung"], [[LV_VI.get(i["level"], i["level"]), i.get("piece", ""), i.get("size", ""), i["msg"]]
+                                                     for i in sorted(issues, key=lambda i: {"FAIL": 0, "WARN": 1}.get(i["level"], 2))]
+
+
+def piece_rows(ps, u):
+    rows = []
+    for nm in ps.piece_names():
+        p = ps.get(nm, ps.sample_size) or ps.by_name(nm)[0]
+        rows.append([p.name, p.extra.get("original_name", "") or "-", p.qty or "-", len(p.boundary), len(p.turn), len(p.notches),
+                     "có" if p.sew else "KHÔNG", "có" if p.grain else "KHÔNG", fmt(p.perimeter(), "cm")])
+    return ["Chi tiết", "Tên gốc", "SL", "Điểm", "Góc", "Bấm", "Đường may", "Canh sợi", "Chu vi cm"], rows
+
+
+def write_report(work, a, title, ps, sp, pmap, base, res, issues, intro, sections, next_step, extra_sheets=()):
+    u = unit_of(a, sp, pmap)
+    den = int(getattr(a, "frac", 16) or 16)
     sizes = ps.sizes
+    L = ["# " + title, ""] + intro + [""]
+    L += ["## 1. Rập", "", "- File đang dùng: `%s`" % ps.meta.get("file", ""), "- Rập gốc: `%s`" % work.state["source"],
+          "- Đơn vị DXF: %s (%s)%s" % (ps.source_unit, ps.units_note, "  **⚠ cần xác nhận**" if "CHECK" in str(ps.units_note).upper() else ""),
+          "- Size: %s; size gốc: **%s**" % (", ".join(sizes), base), ""]
+    L += [report.md_table(*piece_rows(ps, u)), ""]
+    L += ["## 2. Bảng thông số", ""]
     if sp:
-        missing = [s for s in sp["sizes"] if s not in ps.sizes]
-        extra = [s for s in ps.sizes if s not in sp["sizes"]]
-        if missing:
-            print("! sizes in the spec but not in the pattern: %s" % ", ".join(missing))
-        if extra:
-            print("! sizes in the pattern but not in the spec: %s" % ", ".join(extra))
-        order = [s for s in sp["sizes"] if s in ps.sizes] + [s for s in ps.sizes if s not in sp["sizes"]]
-        ps.sizes = order
-        sizes = order
-    res = measure.run(ps, pmap, sp, sizes, default_tol=a.default_tol) if pmap else None
-    issues = [] if a.no_integrity else checks.run(ps)
-    issues += list(extra_issues or [])
-    if sp:
-        for i in sp.get("issues", []):
-            if i["level"] in ("FAIL", "WARN"):
-                issues.append({"level": "WARN" if i["level"] == "WARN" else "FAIL", "piece": "SPEC " + i["code"], "size": "", "msg": i["msg"]})
-    if a.nest and len(ps.sizes) > 1:
-        for i in grade.nest_checks(ps):
-            issues.append({"level": i["level"], "piece": i["piece"], "size": "", "msg": i["msg"]})
-    md = report.markdown(ps, res or {"rows": [], "grade": [], "seams": [], "notes": [], "errors": [], "base": ps.sample_size, "ptol_mm": 0},
-                         issues, sp, u, title, extra_md)
-    with open(os.path.join(d, "report.md"), "w", encoding="utf-8") as f:
+        si = [i for i in sp.get("issues", []) if i["level"] in ("FAIL", "WARN")]
+        L += ["- File `%s`, đơn vị **%s**%s, size %s, %d POM" % (a.spec, sp["unit"], " (số đo ghi phân số, làm tròn tới 1/%d inch)" % den if sp["unit"] == "in" else "",
+                                                                 ", ".join(sp["sizes"]), len(sp["poms"]))]
+        L += ["- %s `%s`: %s" % (LV_VI[i["level"]], i["code"], i["msg"]) for i in si] or ["- Không thấy lỗi trong bảng thông số."]
+    else:
+        L.append("Chưa có bảng thông số (`--spec`).")
+    L.append("")
+    k = 3
+    for head, body in sections:
+        L += ["## %d. %s" % (k, head), ""] + body + [""]
+        k += 1
+    if res:
+        c, g, sm, ii = report.summary_counts(res, issues)
+        L += ["## %d. So sánh thông số khách với rập (%s)" % (k, u), "",
+              "| Hạng mục | Đạt | Trong dung sai | Lệch |", "|---|---|---|---|",
+              "| POM | %d | %d | %d (+%d không đo được) |" % (c["OK"], c["WARN"], c["FAIL"], c["ERR"]),
+              "| Bước nhảy | %d | %d | %d |" % (g["OK"], g["WARN"], g["FAIL"]),
+              "| Đường may | %d | - | %d (+%d không đo được) |" % (sm["OK"], sm["FAIL"], sm["ERR"]), ""]
+        (wh, wide), (lh, long) = compare_tables(res, sp, u, den, sizes, base)
+        bad = [r for r in long if r[-1] not in ("ĐẠT", "-")]
+        if bad:
+            L += ["POM chưa đạt:", "", report.md_table(lh, bad), ""]
+        else:
+            L += ["Mọi POM đạt thông số ở mọi size.", ""]
+        badg = [r for r in grading_table(res, u, den)[1] if r[-1] not in ("ĐẠT", "-")]
+        if badg:
+            L += ["Bước nhảy lệch so với bảng thông số:", "", report.md_table(grading_table(res, u, den)[0], badg), ""]
+        bads = [r for r in seam_rows(res, u, den)[1] if r[-1] != "ĐẠT"]
+        if bads:
+            L += ["Đường may không khớp:", "", report.md_table(seam_rows(res, u, den)[0], bads), ""]
+        k += 1
+    fails = [i for i in issues if i["level"] == "FAIL"]
+    if fails:
+        L += ["## %d. Lỗi cần xử lý" % k, ""] + ["- %s %s: %s" % (i.get("piece", ""), i.get("size", ""), i["msg"]) for i in fails] + [""]
+        k += 1
+    L += ["## %d. Bước tiếp theo" % k, ""] + next_step + [""]
+    md = "\n".join(L) + "\n"
+    with open(os.path.join(work.dir, REPORT + ".md"), "w", encoding="utf-8") as f:
         f.write(md)
     sheets = []
     if res:
-        sheets.append(("Summary", *report.pivot(res, u, sizes)))
-        sheets.append(("POM detail", *report.pom_table(res, u)))
-        sheets.append(("Grading", *report.grade_table(res, u)))
+        (wh, wide), (lh, long) = compare_tables(res, sp, u, den, sizes, base)
+        sheets += [("So sanh thong so", wh, wide), ("Chi tiet tung size", lh, long), ("Buoc nhay", *grading_table(res, u, den))]
         if res["seams"]:
-            sheets.append(("Seam walk", *report.seam_table(res, u)))
-        report.write_csv(os.path.join(d, "measurements.csv"), *report.pom_table(res, u))
-        report.write_csv(os.path.join(d, "grading.csv"), *report.grade_table(res, u))
-        if res["seams"]:
-            report.write_csv(os.path.join(d, "seams.csv"), *report.seam_table(res, u))
-    sheets.append(("Issues", *report.issue_table(issues)))
-    report.write_csv(os.path.join(d, "issues.csv"), *report.issue_table(issues))
-    report.write_xlsx(os.path.join(d, "report.xlsx"), sheets)
+            sheets.append(("Duong may", *seam_rows(res, u, den)))
+    sheets += list(extra_sheets)
+    sheets.append(("Kiem tra", *issue_rows(issues)))
+    sheets.append(("Chi tiet rap", *piece_rows(ps, u)))
+    report.write_xlsx(os.path.join(work.dir, REPORT + ".xlsx"), sheets)
+    nd = work.sub("hinh")
     for nm in ps.piece_names():
-        pcs = sorted(ps.by_name(nm), key=lambda p: sizes.index(p.size) if p.size in sizes else 0)
-        pts = {}
-        if res and pmap:
-            R = res["resolver"]
-            for alias, defs in pmap.get("points", {}).items():
-                try:
-                    if R.piece_name(alias) != nm:
-                        continue
-                    for pn in defs:
-                        try:
-                            pts[pn] = R.point(alias, pn, R.base)["pt"]
-                        except Exception:
-                            pass
-                except measure.MapError:
-                    pass
-        base_first = sorted(pcs, key=lambda p: 0 if res and p.size == res["base"] else 1)
-        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), base_first, points=pts,
-                           title="%s: %s (named points on base %s)" % (nm, ", ".join(p.size for p in base_first), res["base"] if res else ""))
+        pcs = sorted(ps.by_name(nm), key=lambda p: 0 if p.size == base else 1 + (sizes.index(p.size) if p.size in sizes else 0))
+        report.svg_overlay(os.path.join(nd, "chong_size_%s.svg" % safe(nm)), pcs, title="%s: %s" % (nm, ", ".join(p.size for p in pcs)))
     print(md)
-    print("Written to %s/: report.md, report.xlsx, measurements.csv, grading.csv, seams.csv, issues.csv, nest_<piece>.svg" % d)
-    LAST.clear()
-    LAST.update({"res": res, "issues": issues, "md": md, "sizes": sizes, "unit": u})
-    return 0 if "**Verdict: PASS**" in md else 1
+    print("Đã ghi: %s/%s.md, %s.xlsx, hinh/" % (work.dir, REPORT, REPORT))
+    return md
 
 
-def cmd_check(a):
-    ps = load_pattern(a.file, a)
-    if a.rul or ps.rules:
-        sizes = [s.strip() for s in a.sizes.split(",")] if a.sizes else None
-        info = dxfio.read_rul(a.rul, ps.source_unit) if a.rul else None
-        if info:
-            sizes = sizes or info["sizes"]
-            ps = grade.expand_rul(ps, info["rules_mm"], sizes, info["sample"] or ps.sample_size)
-            ps.meta = {"file": a.file + " + " + a.rul}
-            ps.source_unit = info["unit"]
-            ps.units_note = "from RUL"
-    pmap = measure.load_map(a.map) if a.map else None
-    sp = load_spec(a)
-    d = outdir(a, "out_check")
-    return run_check(ps, pmap, sp, a, d)
+def verdict_of(res, issues):
+    if not res:
+        return None
+    bad = [r for r in res["rows"] if r.get("status") in ("FAIL", "ERR")] + [r for r in res["seams"] if r.get("status") != "OK"]
+    bad += [r for r in res["grade"] if r["status"] == "FAIL"]
+    return not bad and not any(i["level"] == "FAIL" for i in issues)
 
 
-# ---------------------------------------------------------------- grade
-def repair_step(ps, pmap, a, base=None):
-    """Clean the pattern, only when the user asked for it (--repair). Returns (ps, pmap, issue rows)."""
-    if not getattr(a, "repair", False):
-        return ps, pmap, []
-    fixed, maps, rows = repair.repair_set(ps)
-    notes = []
-    if pmap:
-        pmap, notes = repair.remap_map(pmap, maps, ps, base or ps.sample_size or (ps.sizes[0] if ps.sizes else ""))
-    nfix = sum(1 for r in rows if r["level"] == "FIXED")
-    nfail = sum(1 for r in rows if r["level"] == "FAIL")
-    print("Cleaning: %d fix(es) made, %d fault(s) to fix in the CAD system" % (nfix, nfail))
-    for r in rows:
-        if r["level"] != "FIXED":
-            print("  %s %s %s: %s" % (r["level"], r["piece"], r["size"], r["msg"]))
-    for n in notes:
-        print("  map: " + n)
-    return fixed, pmap, rows
+def cmdline(a, cmd, work, extra=""):
+    parts = ["python scripts/datpm.py", cmd, '"%s"' % work.state["source"]]
+    if getattr(a, "spec", None):
+        parts.append('--spec "%s"' % a.spec)
+    if getattr(a, "map", None):
+        parts.append('--map "%s"' % a.map)
+    if getattr(a, "out", None):
+        parts.append('--out "%s"' % a.out)
+    return " ".join(parts) + extra
 
 
-def save_pattern(ps, d, stem, ou, a, base=None):
-    """Write the pattern file. Several sizes are ALWAYS kept nested: base size + a grade rule on every
-    point + <stem>.rul (the CAD system reads one piece with all its sizes, as in the original file).
-    Sizes are written as separate pieces only when the user asked for it (--split-sizes).
-    Returns (files written, issue rows)."""
-    path = os.path.join(d, stem + ".dxf")
-    rul, fails = dxfio.write_graded(ps, path, unit=ou, base=base)
-    files = [path] + ([rul] if rul else [])
-    rows = [{"level": "FAIL" if "cannot" in m or "not written" in m else "WARN", "piece": m.split(":")[0], "size": "",
-             "msg": "DXF output: " + m.split(":", 1)[1].strip()} for m in fails]
-    for r in rows:
-        print("  %s %s: %s" % (r["level"], r["piece"], r["msg"]))
-    if getattr(a, "split_sizes", False) and len(ps.sizes) > 1:
-        sp = os.path.join(d, stem + "_tach_size.dxf")
-        dxfio.write_pattern(ps, sp, unit=ou)
-        files.append(sp)
-    return files, rows
-
-
-def rules_from_geometry(out):
-    """Grade rule table (file axes, mm, relative to the base) read back from the final pieces."""
-    rules = {}
-    for name in out.piece_names():
-        b = out.get(name, out.sample_size)
-        if b is None:
-            continue
-        for s in out.sizes:
-            p = out.get(name, s)
-            if p is None or len(p.boundary) != len(b.boundary):
-                continue
-            for k, rid in b.grade.items():
-                rules.setdefault(rid, {})[s] = (p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
-    return rules
-
-
-def fit_step(ps, pmap, sp, a, movable=None, protect=None, apply=True):
-    """Fit the sizes to the spec. Sizes in protect are never changed (proposals only).
-    Returns (ps, markdown, issue rows, infos)."""
-    u = norm_unit(a.unit or (sp["unit"] if sp else pmap.get("unit", "cm")))
-    opts = {"goal": getattr(a, "fit_goal", 0.25), "max_move_mm": getattr(a, "max_move", 4.0) * 10.0,
-            "time_limit": getattr(a, "time_limit", None)}
-    out, infos = solve.fit(ps, pmap, sp, ps.sizes, movable, opts, protect)
-    md = solve.summary_md(infos, u)
-    rows = []
-    for inf in infos:
-        if inf.get("protected"):
-            print("  fit %s (base size, protected): %s, %d move(s) proposed, NOT applied" % (inf["size"], inf["status"], len(inf["moves"])))
-            if inf["moves"]:
-                rows.append({"level": "FAIL", "piece": "BASE", "size": inf["size"],
-                             "msg": "the base size is off the spec and was NOT changed (it is changed only on request: --fix-base)"})
-            continue
-        print("  fit %s: %s, %d point move(s), %d iteration(s)" % (inf["size"], inf["status"], len(inf["moves"]), inf["iterations"]))
-        if not apply:
-            continue
-        for t in inf["unreachable"]:
-            rows.append({"level": "FAIL", "piece": "FIT", "size": inf["size"], "msg": "cannot be corrected automatically: " + t})
-        for m in inf["moves"]:
-            rows.append({"level": "FIXED", "piece": m["piece"], "size": inf["size"],
-                         "msg": "%s moved %+.2f %s along %s to meet the spec" % (m["point"], from_mm(m["mm"], u), u, m["axis"])})
-    return out, md, rows, infos
-
-
-def cmd_grade(a):
-    ps = load_pattern(a.file, a)
-    g = grade.load_rules(a.rules)
-    sp = load_spec(a)
-    pmap = measure.load_map(a.map) if a.map else None
-    sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else None
-    base = str(a.base or g.get("base") or ps.sample_size or "")
-    ps, pmap, extra = repair_step(ps, pmap, a, base)
-    out, rep = grade.apply(ps, g, pmap, sp, sizes, a.base)
-    for p in rep["pieces"]:
-        if rep["pieces"][p]["unruled_turns"]:
-            extra.append({"level": "FAIL", "piece": p, "size": "",
-                          "msg": "turn points %s have no grade rule: they were interpolated, the corner shape is not controlled. "
-                                 "Give each a rule (0,0 if it does not move)" % ", ".join(map(str, rep["pieces"][p]["unruled_turns"][:20]))})
-    d = outdir(a, "out_grade")
-    fit_md = ""
-    if a.fit:
-        if not (pmap and sp):
-            raise ValueError("--fit needs --map and --spec")
-        mv = solve.movable_from_rules(g, sp, out.sizes, out.sample_size)
-        protect = set() if a.fix_base else {out.sample_size}
-        print("Fitting the graded sizes to the spec%s..." % ("" if a.fix_base else " (base size %s protected)" % out.sample_size))
-        out, fit_md, rows, _ = fit_step(out, pmap, sp, a, mv, protect)
-        extra += rows
-    elif pmap and sp:
-        print("Increments only: no point was moved. Read the report; to correct the graded sizes to the spec, run again with --fit "
-              "(the base size is changed only with --fix-base).")
-    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
-    out.meta = {"file": os.path.join(d, "graded.dxf")}
-    out.source_unit = ou
-    out.units_note = "written by datpm"
-    out.save(os.path.join(d, "graded_pieces.json"))
-    files, wrows = save_pattern(out, d, "graded", ou, a, out.sample_size)
-    extra += wrows
-    with open(os.path.join(d, "grade_report.json"), "w", encoding="utf-8") as f:
-        json.dump({"warnings": rep["warnings"], "pieces": rep["pieces"],
-                   "per_break": {k: v for k, v in rep["per_break"].items()}}, f, ensure_ascii=False, indent=1)
-    print("Graded %d pieces into sizes %s (base %s)" % (len(out.piece_names()), ", ".join(out.sizes), out.sample_size))
-    for w in rep["warnings"]:
+# ---------------------------------------------------------------- commands
+def cmd_inspect(a):
+    work = Work(a)
+    ps = load_pattern(work, a)
+    print("Đơn vị DXF: %s (%s)" % (ps.source_unit, ps.units_note))
+    print("Mã hàng: %s | size gốc: %s | bảng nhảy: %s" % (ps.style or "-", ps.sample_size or "-", ps.grade_table or "-"))
+    print("Layer: %s" % ", ".join(ps.meta.get("layers", [])))
+    print("Size (%d): %s" % (len(ps.sizes), ", ".join(ps.sizes)))
+    print(report.md_table(*piece_rows(ps, "cm")))
+    for w in ps.warnings:
         print("  ! " + w)
-    print("Written to %s/: %s (sizes nested: base size + grade rule table, one piece per pattern in the CAD), "
-          "graded_pieces.json, grade_report.json" % (d, ", ".join(os.path.basename(f) for f in files)))
-    if pmap or sp:
-        a.nest = True
-        return run_check(out, pmap, sp, a, d, "Graded pattern check", extra, fit_md)
-    return 1 if any(r["level"] == "FAIL" for r in extra) else 0
-
-
-def cmd_repair(a):
-    ps = load_pattern(a.file, a)
-    fixed, maps, rows = repair.repair_set(ps)
-    d = outdir(a, "out_repair")
-    fixed.meta = dict(ps.meta, file=os.path.join(d, "repaired.dxf"))
-    fixed.save(os.path.join(d, "repaired_pieces.json"))
-    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
-    files, wrows = save_pattern(fixed, d, "repaired", ou, a)
-    rows += wrows
-    report.write_csv(os.path.join(d, "repair_log.csv"), *report.issue_table(rows))
-    if a.map:
-        pmap = measure.load_map(a.map)
-        pm2, notes = repair.remap_map(pmap, maps, ps, ps.sample_size or ps.sizes[0])
-        with open(os.path.join(d, "pom_map_repaired.json"), "w", encoding="utf-8") as f:
-            json.dump(pm2, f, ensure_ascii=False, indent=1)
-        for n in notes:
-            print("  map: " + n)
-    print(report.md_table(*report.issue_table(rows)) if rows else "Nothing to clean.")
-    print("Written %s/: %s, repaired_pieces.json, repair_log.csv%s (the original file is unchanged)"
-          % (d, ", ".join(os.path.basename(f) for f in files), ", pom_map_repaired.json" if a.map else ""))
-    return 1 if any(r["level"] == "FAIL" for r in rows) else 0
-
-
-def cmd_fix(a):
-    """Correct sizes to the spec. Without --confirm: proposal only, nothing is written."""
-    ps = load_pattern(a.file, a)
-    pmap = measure.load_map(a.map)
-    sp = load_spec(a)
-    if not sp:
-        raise ValueError("fix needs the customer spec (--spec)")
-    g = grade.load_rules(a.rules) if a.rules else None
-    base = str(a.base or (g or {}).get("base") or ps.sample_size or "")
-    if not base and not a.fix_base and len(ps.sizes) > 1:
-        raise ValueError("the base size is unknown: give --base M (it is protected unless --fix-base)")
-    if len(ps.sizes) == 1 and not a.fix_base:
-        raise ValueError("this file holds only one size (%s): it is the base size, changed only with --fix-base" % ps.sizes[0])
-    ps, pmap, extra = repair_step(ps, pmap, a, base)
-    order = [s for s in sp["sizes"] if s in ps.sizes] + [s for s in ps.sizes if s not in sp["sizes"]]
-    ps.sizes = order
-    mv = None
-    if g:
-        mv = solve.movable_from_rules(g, sp, [s for s in g.get("sizes", ps.sizes) if s in ps.sizes] or ps.sizes, base)
-    keep = [s.strip() for s in a.sizes_only.split(",")] if a.sizes_only else None
-    protect = set() if a.fix_base else {base}
-    if keep:
-        protect |= {s for s in ps.sizes if s not in keep}
-    print("Sizes protected (not changed): %s" % (", ".join(sorted(protect)) or "none"))
-    work, fit_md, rows, infos = fit_step(ps, pmap, sp, a, mv, protect, apply=a.confirm)
-    d = outdir(a, "out_fix")
-    u = norm_unit(a.unit or sp["unit"])
-    if not a.confirm:
-        with open(os.path.join(d, "fix_proposal.md"), "w", encoding="utf-8") as f:
-            f.write("# Fix proposal (NOT applied)\n\n" + fit_md)
-        print(fit_md)
-        print("PROPOSAL ONLY: nothing was changed and no pattern file was written (%s/fix_proposal.md)." % d)
-        print("Apply it only after the user agrees: same command + --confirm (the base size also needs --fix-base).")
-        return 1 if any(i["moves"] or i["unreachable"] for i in infos if not i.get("protected")) else 0
-    extra += rows
-    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
-    work.meta = dict(ps.meta, file=os.path.join(d, "fixed.dxf"))
-    work.save(os.path.join(d, "fixed_pieces.json"))
-    files, wrows = save_pattern(work, d, "fixed", ou, a, base or None)
-    extra += wrows
-    print("Written %s/: %s and fixed_pieces.json (sizes nested as in the original; the original file is unchanged)"
-          % (d, ", ".join(os.path.basename(f) for f in files)))
-    a.nest = a.nest or len(work.sizes) > 1
-    return run_check(work, pmap, sp, a, d, "Corrected pattern check", extra, fit_md)
-
-
-def cmd_review(a):
-    """First look at a job: inspect + spec + points + check, one report in Vietnamese, and a
-    proposal of corrections that is NOT applied. Nothing in the pattern is changed."""
-    import contextlib
-    import io
-    d = outdir(a, "out_review")
-    log = io.StringIO()
-    with contextlib.redirect_stdout(log):
-        ps = load_pattern(a.file, a)
-    u = norm_unit(a.unit or "cm")
-    base = str(a.base or ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else ""))
-    L = []
-    issues_all = []
-    # ---- 1. inspect
-    ps.save(os.path.join(d, "pieces.json"))
-    rows = []
+    nd = work.sub("hinh")
     for nm in ps.piece_names():
-        for p in sorted(ps.by_name(nm), key=lambda p: ps.sizes.index(p.size) if p.size in ps.sizes else 0):
-            rows.append([p.name, p.extra.get("original_name", "") or "-", p.size, p.qty or "-", len(p.boundary), len(p.turn),
-                         len(p.notches), "có" if p.sew else "KHÔNG", "có" if p.grain else "KHÔNG", fmt(p.perimeter(), u)])
-    # ---- 2. spec
-    sp = None
-    spec_md = "Chưa có bảng thông số (thêm `--spec thongso.xlsx`).\n"
-    if a.spec:
-        sp = load_spec(a)
-        specmod.save(sp, os.path.join(d, "spec.json"))
-        with open(os.path.join(d, "spec_check.md"), "w", encoding="utf-8") as f:
-            f.write(specmod.to_markdown(sp))
-        sfail = [i for i in sp.get("issues", []) if i["level"] in ("FAIL", "WARN")]
-        spec_md = "- File: `%s`, đơn vị **%s**, size: %s, %d POM\n" % (a.spec, sp["unit"], ", ".join(sp["sizes"]), len(sp["poms"]))
-        if sfail:
-            spec_md += "- **Bảng thông số có %d điểm cần xem** (bước nhảy lạ, thiếu giá trị, đổi dấu):\n" % len(sfail)
-            spec_md += "".join("  - %s `%s`: %s\n" % (i["level"], i["code"], i["msg"]) for i in sfail[:30])
-        else:
-            spec_md += "- Không thấy lỗi trong bảng thông số.\n"
-    # ---- 3. points (base size, every piece)
-    pdir = os.path.join(d, "points")
-    os.makedirs(pdir, exist_ok=True)
-    pfiles = []
+        report.svg_overlay(os.path.join(nd, "chong_size_%s.svg" % safe(nm)), ps.by_name(nm), title=nm)
+    print("Hình chồng size: %s" % nd)
+    return 0
+
+
+def write_points(ps, base, d, u="cm"):
+    files = []
     for nm in ps.piece_names():
         p = ps.get(nm, base) or ps.by_name(nm)[0]
         R0 = measure.Resolver(ps, {"unit": u, "points": {}, "poms": {}, "base_size": p.size})
         f = R0.framed(nm, p.size)
-        report.svg_overlay(os.path.join(pdir, "points_%s_%s.svg" % (safe(p.name), safe(p.size))), [p], show_index=True,
-                           title="%s %s: point numbers (black = turn point)" % (p.name, p.size))
-        report.write_csv(os.path.join(pdir, "points_%s_%s.csv" % (safe(p.name), safe(p.size))),
-                         ["idx", "type", "x " + u, "y " + u, "rule"],
-                         [[i, "TURN" if i in p.turn else "curve", fmt(q[0], u), fmt(q[1], u), p.grade.get(i, "")]
+        report.svg_overlay(os.path.join(d, "diem_%s.svg" % safe(nm)), [p], show_index=True,
+                           title="%s %s: số điểm (đen = điểm góc)" % (p.name, p.size))
+        report.write_csv(os.path.join(d, "diem_%s.csv" % safe(nm)), ["idx", "loai", "x " + u, "y " + u, "goc"],
+                         [[i, "GOC" if i in p.turn else "cong", fmt(q[0], u), fmt(q[1], u), "%.0f" % geom.angle_at(f["pts"], i)]
                           for i, q in enumerate(f["pts"])])
-        pfiles.append("points_%s_%s.svg/.csv" % (safe(p.name), safe(p.size)))
-    # ---- 4. check
-    pmap = measure.load_map(a.map) if a.map else None
-    res = None
-    verdict = None
-    if pmap and sp:
-        cdir = os.path.join(d, "check")
-        os.makedirs(cdir, exist_ok=True)
-        a.nest = True
-        a.no_integrity = False
-        with contextlib.redirect_stdout(io.StringIO()):
-            code = run_check(ps, pmap, sp, a, cdir, "Pattern check")
-        res, issues_all, u = LAST["res"], LAST["issues"], LAST["unit"]
-        verdict = code == 0
-    else:
-        with contextlib.redirect_stdout(io.StringIO()):
-            issues_all = checks.run(ps)
-    # ---- 5. proposal (dry run, nothing applied)
-    infos = []
-    if res and not a.no_proposal:
-        bad = [r for r in res["rows"] if r.get("status") in ("WARN", "FAIL")] + [r for r in res["seams"] if r.get("status") == "FAIL"]
-        if bad:
-            print("Computing the fix proposal (nothing is changed; add --no-proposal to skip this step)...", file=sys.stderr)
-            a2 = argparse.Namespace(unit=u, fit_goal=0.25, max_move=4.0, time_limit=a.time_limit)
-            with contextlib.redirect_stdout(io.StringIO()):
-                _, _, _, infos = fit_step(ps, pmap, sp, a2, None, protect=set(ps.sizes), apply=False)
-    # ---- report
-    title = "Báo cáo kiểm tra rập: %s" % os.path.basename(a.file)
-    if verdict is None:
-        concl = "CHƯA KIỂM TRA THÔNG SỐ (thiếu %s)" % (" và ".join(x for x, ok in (("bảng thông số --spec", sp), ("map đo --map", pmap)) if not ok))
-    else:
-        concl = "ĐẠT: rập đúng thông số" if verdict else "CHƯA ĐẠT: thông số đang lệch"
-    L += ["# " + title, "", "**Kết luận: %s**" % concl, "",
-          "> Báo cáo này **chỉ kiểm tra, không sửa gì**. File rập gốc giữ nguyên. Size gốc: **%s**." % base, ""]
-    L += ["## 1. File rập", "",
-          "- File: `%s`" % a.file,
-          "- Đơn vị DXF: **%s** (%s)%s" % (ps.source_unit, ps.units_note, "  ⚠ cần xác nhận" if "CHECK" in str(ps.units_note).upper() else ""),
-          "- Size trong file: %s; size gốc: %s" % (", ".join(ps.sizes), base)]
-    if ps.meta.get("renamed"):
-        L.append("- Tên chi tiết đã đổi sang tiếng Việt không dấu: " + ", ".join(
-            "%s → %s" % (names.rescue_mojibake(o), n) for o, n in ps.meta["renamed"].items()))
-    L += ["", report.md_table(["Chi tiết", "Tên gốc", "Size", "SL", "Điểm", "Góc", "Bấm", "Đường may", "Canh sợi", "Chu vi " + u], rows), ""]
-    if ps.warnings:
-        L += ["Cảnh báo khi đọc file:", ""] + ["- %s" % w for w in ps.warnings] + [""]
-    L += ["## 2. Bảng thông số", "", spec_md]
-    L += ["## 3. Điểm rập (để viết map đo)", "",
-          "Đã xuất số thứ tự điểm của từng chi tiết ở size %s trong thư mục `points/`: %s." % (base, ", ".join(pfiles)), ""]
-    L += ["## 4. Kiểm tra theo thông số", ""]
-    if res:
-        c, g, sm, ii = report.summary_counts(res, issues_all)
-        L += ["| Hạng mục | Đạt | Cảnh báo | Lỗi |", "|---|---|---|---|",
-              "| POM so với thông số | %d | %d | %d (+%d không đo được) |" % (c["OK"], c["WARN"], c["FAIL"], c["ERR"]),
-              "| Bước nhảy giữa các size | %d | %d | %d |" % (g["OK"], g["WARN"], g["FAIL"]),
-              "| Đi đường may | %d | - | %d (+%d không đo được) |" % (sm["OK"], sm["FAIL"], sm["ERR"]),
-              "| Chi tiết, bảng thông số, bộ nhảy | - | %d | %d |" % (ii["WARN"], ii["FAIL"]), ""]
-        badp = [r for r in res["rows"] if r.get("status") in ("WARN", "FAIL", "ERR")]
-        if badp:
-            L += ["### POM đang lệch", "", report.md_table(["Size", "POM", "Mô tả", "Đo trên rập", "Thông số", "Lệch", "Trạng thái"],
-                  [[r["size"], r["code"], r.get("desc", ""), fmt(r.get("measured_mm"), u), fmt(r.get("expected_mm"), u),
-                    ("%+.2f" % from_mm(r["diff_mm"], u)) if r.get("diff_mm") is not None else "-",
-                    {"WARN": "Cảnh báo", "FAIL": "LỖI", "ERR": "Không đo được"}[r["status"]] + (" (size gốc)" if r["size"] == base else "")]
-                   for r in badp]), ""]
-        badg = [r for r in res["grade"] if r["status"] in ("WARN", "FAIL")]
-        if badg:
-            L += ["### Bước nhảy lệch so với bảng thông số", "", report.md_table(["POM", "Từ size", "Sang size", "Bước nhảy rập", "Bước nhảy thông số", "Lệch", "Trạng thái"],
-                  [[r["code"], r["from"], r["to"], "%+.2f" % from_mm(r["measured_inc_mm"], u), "%+.2f" % from_mm(r["spec_inc_mm"], u),
-                    "%+.2f" % from_mm(r["diff_mm"], u), "LỖI" if r["status"] == "FAIL" else "Cảnh báo"] for r in badg]), ""]
-        bads = [r for r in res["seams"] if r.get("status") != "OK"]
-        if bads:
-            L += ["### Đường may không khớp", "", report.md_table(["Size", "Đường may", "Cạnh A", "Cạnh B", "Lệch (sau cử động)"],
-                  [[r["size"], r["name"], fmt(r.get("a_mm"), u), fmt(r.get("b_mm"), u),
-                    ("%+.2f" % from_mm(r["diff_mm"], u)) if r.get("diff_mm") is not None else r.get("error", "")] for r in bads]), ""]
-        bi = [i for i in issues_all if i["level"] == "FAIL"]
-        if bi:
-            L += ["### Lỗi chi tiết / bộ nhảy", ""] + ["- %s %s: %s" % (i.get("piece", ""), i.get("size", ""), i["msg"]) for i in bi] + [""]
-        L += ["Báo cáo chi tiết (tiếng Anh): `check/report.md`, `check/report.xlsx`; hình chồng size: `check/nest_<chi tiết>.svg`.", ""]
-    else:
-        L += ["Chưa đo POM: cần bảng thông số (`--spec`) và map đo (`--map pom_map.json`, viết theo các điểm ở mục 3, mẫu trong `templates/`).", ""]
-        fl = [i for i in issues_all if i["level"] == "FAIL"]
-        if fl:
-            L += ["Lỗi chi tiết thấy được khi chưa có map:", ""] + ["- %s %s: %s" % (i["piece"], i["size"], i["msg"]) for i in fl] + [""]
-    L += ["## 5. Đề xuất sửa (CHƯA áp dụng)", ""]
-    moved = [(i, m) for i in infos for m in i["moves"]]
-    if not res:
-        L += ["Chưa có, vì chưa đo được thông số.", ""]
-    elif not moved and verdict:
-        L += ["Không cần sửa.", ""]
-    elif not moved:
-        L += ["Không tìm được cách dời điểm để sửa tự động (xem các dòng lỗi ở trên; có thể map đo sai hoặc cần sửa trong CAD).", ""]
-    else:
-        L += ["Máy tính thử (không ghi file) cần dời những điểm sau để mọi POM đúng thông số và mọi đường may khớp:", "",
-              report.md_table(["Size", "Chi tiết", "Điểm", "Số điểm", "Trục", "Dời (%s)" % u],
-                              [[i["size"] + (" (SIZE GỐC)" if i["size"] == base else ""), m["piece"], m["point"], m["vertex"],
-                                m["axis"], "%+.2f" % from_mm(m["mm"], u)] for i, m in moved]), ""]
-        for i in infos:
-            for t in i["unreachable"]:
-                L.append("- Size %s: không sửa tự động được: %s" % (i["size"], t))
-        L.append("")
-    L += ["## 6. Bạn có muốn sửa không?", ""]
-    if verdict:
-        L += ["Rập đạt thông số. Không cần sửa. Có thể chuyển sang nhảy size hoặc giao sản xuất.", ""]
-    elif res:
-        base_bad = any(i["size"] == base and i["moves"] for i in infos)
-        others = sorted({i["size"] for i in infos if i["size"] != base and i["moves"]}, key=lambda x: ps.sizes.index(x) if x in ps.sizes else 0)
-        cmd = "python scripts/datpm.py fix %s --spec %s --map %s --base %s --out out/fix" % (a.file, a.spec, a.map, base)
-        L += ["Thông số đang lệch. **Chưa có gì bị sửa.** Hãy chọn:", ""]
-        opts = []
-        if others:
-            opts.append("**Sửa các size %s, giữ nguyên size gốc %s**:  `%s --confirm`" % (", ".join(others), base, cmd))
-        if base_bad:
-            opts.append("**Sửa cả size gốc %s** (chỉ khi bạn đồng ý sửa size gốc):  `%s --confirm --fix-base`" % (base, cmd))
-        opts += ["Sửa bằng tay từng điểm (lệnh `adjust`), hoặc sửa trong CAD rồi kiểm tra lại.",
-                 "Không sửa: giữ báo cáo này để gửi khách / kỹ thuật xác nhận."]
-        L += ["%d. %s" % (k + 1, o) for k, o in enumerate(opts)]
-        L += ["", "Trả lời bằng số lựa chọn. Lệnh sửa chỉ chạy khi bạn đồng ý.", ""]
-    else:
-        L += ["Chưa thể kết luận đúng/sai thông số. Bước tiếp theo: xác nhận đơn vị và cách đo, viết map đo theo các điểm ở mục 3, "
-              "rồi chạy lại `review` kèm `--map pom_map.json`. Chưa có gì bị sửa.", ""]
-    md = "\n".join(L) + "\n"
-    with open(os.path.join(d, "BAO_CAO_KIEM_TRA.md"), "w", encoding="utf-8") as f:
+        files.append(nm)
+    return files
+
+
+def cmd_points(a):
+    work = Work(a)
+    ps = load_pattern(work, a)
+    base = a.size or ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+    sel = PatternSetView(ps, [a.piece] if a.piece else None)
+    d = work.sub(os.path.join("hinh", "diem"))
+    for nm in sel.names:
+        p = ps.get(nm, base) or ps.by_name(nm)[0]
+        R0 = measure.Resolver(ps, {"unit": "cm", "points": {}, "poms": {}, "base_size": p.size})
+        f = R0.framed(nm, p.size)
+        print("\n== %s size %s (%d điểm, hệ trục: %s, cm, Y = canh sợi)" % (p.name, p.size, len(f["pts"]), f["frame"]))
+        for i, q in enumerate(f["pts"]):
+            if a.turns_only and i not in p.turn:
+                continue
+            print("  %-4d %-5s %9s %9s  góc %3.0f" % (i, "GOC" if i in p.turn else "cong", fmt(q[0], "cm"), fmt(q[1], "cm"), geom.angle_at(f["pts"], i)))
+        for i, n in enumerate(f["notches"]):
+            print("  bấm %-3d (%s, %s)" % (i, fmt(n["pt"][0], "cm"), fmt(n["pt"][1], "cm")))
+    write_points(ps, base, d)
+    print("\nHình đánh số điểm: %s" % d)
+    return 0
+
+
+class PatternSetView:
+    def __init__(self, ps, wanted):
+        if not wanted:
+            self.names = ps.piece_names()
+        else:
+            R = measure.Resolver(ps, {"points": {}, "poms": {}})
+            self.names = [R.piece_name(w) for w in wanted]
+
+
+def cmd_spec(a):
+    sp = specmod.load(a.file, unit=a.unit, sizes=a.sizes, sheet=a.sheet, header_row=a.header_row)
+    specmod.check(sp)
+    d = os.path.abspath(a.out) if a.out else os.path.join(os.path.dirname(os.path.abspath(a.file)), "out")
+    os.makedirs(d, exist_ok=True)
+    md = specmod.to_markdown(sp)
+    with open(os.path.join(d, "BANG_THONG_SO.md"), "w", encoding="utf-8") as f:
         f.write(md)
-    sheets = []
-    if res:
-        sheets += [("Tong hop", *report.pivot(res, u, LAST["sizes"])), ("POM", *report.pom_table(res, u)),
-                   ("Buoc nhay", *report.grade_table(res, u))]
-        if res["seams"]:
-            sheets.append(("Duong may", *report.seam_table(res, u)))
-    if moved:
-        sheets.append(("De xuat sua", ["Size", "Chi tiet", "Diem", "So diem", "Truc", "Doi (%s)" % u],
-                       [[i["size"] + (" (SIZE GOC)" if i["size"] == base else ""), m["piece"], m["point"], m["vertex"], m["axis"],
-                         round(from_mm(m["mm"], u), 3)] for i, m in moved]))
-    sheets.append(("Loi", *report.issue_table(issues_all)))
-    report.write_xlsx(os.path.join(d, "BAO_CAO_KIEM_TRA.xlsx"), sheets)
     print(md)
-    print("Written: %s/BAO_CAO_KIEM_TRA.md, BAO_CAO_KIEM_TRA.xlsx, points/, %sspec_check.md, pieces.json. Nothing was changed." % (
-        d, "check/, " if res else ""))
-    return 0 if verdict else 1
+    print("Đã ghi: %s/BANG_THONG_SO.md" % d)
+    return 1 if any(i["level"] == "FAIL" for i in sp["issues"]) else 0
 
 
-def cmd_expand(a):
-    a.no_rul = True
-    ps = load_pattern(a.file, a)
-    info = dxfio.read_rul(a.rul, a.units or ps.source_unit)
-    for w in info.get("warnings", []):
-        print("! " + w)
-    sizes = [s.strip() for s in a.sizes.split(",")] if a.sizes else info["sizes"]
-    out = grade.expand_rul(ps, info["rules_mm"], sizes, info["sample"] or ps.sample_size)
-    d = outdir(a, "out_expand")
-    out.save(os.path.join(d, "pieces.json"))
-    dxfio.write_pattern(out, os.path.join(d, "expanded_nest.dxf"), unit="in" if info["unit"] == "in" else "mm")
-    for w in out.warnings:
-        print("! " + w)
-    for nm in out.piece_names():
-        report.svg_overlay(os.path.join(d, "nest_%s.svg" % safe(nm)), out.by_name(nm), title=nm)
-    print("Expanded %d base pieces into %d sizes: %s/expanded_nest.dxf, pieces.json, nest_<piece>.svg" % (
-        len(out.piece_names()), len(sizes), d))
-    return 0
+def measure_all(ps, pmap, sp, a):
+    if not (pmap and sp):
+        return None
+    return measure.run(ps, pmap, sp, ps.sizes, default_tol=getattr(a, "default_tol", None))
 
 
-def cmd_rules(a):
-    ps = load_pattern(a.file, a)
-    base = a.base or ps.sample_size or ps.sizes[len(ps.sizes) // 2]
-    ex = grade.extract_rules(ps, base)
-    d = outdir(a, "out_rules")
-    u = norm_unit(a.unit or "cm")
-    rows = []
-    rules_mm = {}
-    rid = 0
-    for nm, r in ex.items():
-        if not r["ok"]:
-            print("! %s: %s" % (nm, r["msg"]))
-            continue
-        bp = ps.get(nm, base)
-        for k in sorted(r["vertex_deltas"]):
-            rid += 1
-            rules_mm[str(rid)] = r["vertex_deltas"][k]
-            if k in bp.turn or a.all_points:
-                rows.append([nm, k, "TURN" if k in bp.turn else "curve", rid] +
-                            ["%s,%s" % (fmt(r["vertex_deltas"][k][s][0], u), fmt(r["vertex_deltas"][k][s][1], u)) if s in r["vertex_deltas"][k] else "" for s in ps.sizes])
-    report.write_csv(os.path.join(d, "grade_rules.csv"), ["Piece", "Vertex", "Type", "Rule"] + ["%s dx,dy (%s)" % (s, u) for s in ps.sizes], rows)
-    dxfio.write_rul(os.path.join(d, "extracted.rul"), ps.sizes, base, rules_mm, "in" if ps.source_unit == "in" else "mm")
-    issues = grade.nest_checks(ps, base)
-    print("Grade rules relative to base %s (file axes, %s), turn points:" % (base, u))
-    print(report.md_table(["Piece", "Vertex", "Type", "Rule"] + ps.sizes, rows[:200]))
-    print("\nNest checks:")
-    for i in issues:
-        print("  %s %s: %s" % (i["level"], i["piece"], i["msg"]))
-    if not issues:
-        print("  none")
-    print("\nWritten: %s/grade_rules.csv, %s/extracted.rul" % (d, d))
-    return 0
-
-
-def cmd_adjust(a):
-    ps = load_pattern(a.file, a)
-    pmap = measure.load_map(a.map)
-    with open(a.moves, encoding="utf-8") as f:
-        adj = json.load(f)
-    out, log = grade.adjust(ps, adj, pmap)
-    d = outdir(a, "out_adjust")
-    for l in log:
-        print("  " + l)
-    ou = norm_unit(a.dxf_unit or ("in" if ps.source_unit == "in" else "mm"))
-    out.save(os.path.join(d, "adjusted_pieces.json"))
-    files, _ = save_pattern(out, d, "adjusted", ou, a)
-    print("Written %s/: %s and adjusted_pieces.json (the original file is unchanged)" % (d, ", ".join(os.path.basename(f) for f in files)))
-    if a.spec:
-        out.meta["file"] = os.path.join(d, "adjusted.dxf")
-        return run_check(out, pmap, load_spec(a), a, d, "Adjusted pattern check")
-    return 0
-
-
-def cmd_export(a):
-    ps = load_pattern(a.file, a)
-    d = outdir(a, "out_export")
-    if a.format == "dxf":
-        files, _ = save_pattern(ps, d, "pattern", norm_unit(a.dxf_unit or "mm"), a)
-        print("Written %s" % ", ".join(files))
+def cmd_review(a):
+    """First look: read, spec, points, measure, check before grading. Changes nothing."""
+    work = Work(a)
+    ps = load_pattern(work, a)
+    sp = load_spec(a)
+    pmap = measure.load_map(a.map) if a.map else None
+    order_sizes(ps, sp)
+    base = pick_base(ps, sp, a)
+    as_base(ps, base)
+    pdir = work.sub(os.path.join("hinh", "diem"))
+    write_points(ps, base, pdir)
+    issues = checks.run(ps)
+    pre = []
+    if pmap and sp:
+        pre = specgrade.precheck(ps, pmap, sp, base)
+    res = measure_all(ps, pmap, sp, a)
+    if res and len(ps.sizes) > 1:
+        issues += [dict(i, size="") for i in grade.nest_checks(ps, base)]
+    issues += pre
+    ok = verdict_of(res, issues)
+    pre_fail = [r for r in pre if r["level"] == "FAIL"]
+    intro = ["**Kết luận: %s**" % ("CHƯA ĐO THÔNG SỐ (thiếu %s)" % " và ".join(x for x, v in (("--spec", sp), ("--map", pmap)) if not v)
+                                   if ok is None else ("ĐẠT" if ok else "CHƯA ĐẠT")),
+             "", "> Lệnh `review` **chỉ kiểm tra, không sửa gì**. Size gốc: **%s**." % base]
+    sec = [("Điểm rập (để viết map đo)", ["Số điểm của từng chi tiết ở size %s: `hinh/diem/diem_<chi tiết>.svg` và `.csv`." % base])]
+    if pre:
+        sec.append(("Kiểm tra trước khi nhảy size", ["%s **%s** %s: %s" % ("-", LV_VI[r["level"]], r["piece"], r["msg"]) for r in pre]
+                    or ["Không thấy vấn đề."]))
+    elif pmap is None or sp is None:
+        sec.append(("Kiểm tra trước khi nhảy size", ["Cần cả bảng thông số và map đo."]))
+    nxt = []
+    if ok is None:
+        nxt = ["Xác nhận đơn vị và cách đo từng POM, viết map đo theo `hinh/diem/`, rồi chạy lại: `%s`" % cmdline(a, "review", work, ' --map "pom_map.json"')]
     else:
-        for nm in ps.piece_names():
-            report.svg_overlay(os.path.join(d, "%s.svg" % safe(nm)), ps.by_name(nm), title=nm)
-        print("Written one SVG per piece in %s" % d)
+        if pre_fail:
+            nxt.append("**Chưa nên nhảy size**: còn %d lỗi ở mục kiểm tra trước khi nhảy (sửa trong CAD rồi chạy lại `review`)." % len(pre_fail))
+        if len(ps.sizes) == 1 or not ok:
+            nxt.append("Bạn có muốn **nhảy size theo bảng thông số của khách** không? Size gốc %s giữ nguyên, các size khác cộng đúng "
+                       "bước nhảy của bảng thông số, giữ dáng size gốc:  `%s`" % (base, cmdline(a, "grade", work)))
+        nxt.append("Chưa có gì bị sửa. Lệnh nhảy size chỉ chạy khi bạn đồng ý.")
+    write_report(work, a, "Báo cáo kiểm tra rập: %s" % work.stem(), ps, sp, pmap, base, res, issues, intro, sec, nxt,
+                 [("Truoc nhay size", *issue_rows(pre))] if pre else [])
+    work.log("review", "kiểm tra%s" % (", %s" % ("ĐẠT" if ok else "CHƯA ĐẠT") if ok is not None else ""))
+    return 0 if ok else 1
+
+
+def cmd_check(a):
+    """Measure the working pattern against the spec."""
+    work = Work(a)
+    ps = load_pattern(work, a)
+    sp = load_spec(a)
+    pmap = measure.load_map(a.map)
+    order_sizes(ps, sp)
+    base = pick_base(ps, sp, a)
+    as_base(ps, base)
+    issues = checks.run(ps)
+    if len(ps.sizes) > 1:
+        issues += [dict(i, size="") for i in grade.nest_checks(ps, base)]
+        sh = specgrade.shape_check(ps, base, pmap, {})
+        issues += [r for r in sh if "angle" in r["msg"] or "crosses" in r["msg"]]
+    res = measure_all(ps, pmap, sp, a)
+    ok = verdict_of(res, issues)
+    intro = ["**Kết luận: %s**" % ("ĐẠT" if ok else "CHƯA ĐẠT"), "", "> Đo trên rập `%s`. Không sửa gì." % os.path.basename(ps.meta["file"])]
+    nxt = ["Rập đạt thông số." if ok else "Xem các dòng LỆCH ở trên và sheet `So sanh thong so` trong file Excel."]
+    write_report(work, a, "Báo cáo đo rập: %s" % work.stem(), ps, sp, pmap, base, res, issues, intro, [], nxt)
+    work.log("check", "đo rập, %s" % ("ĐẠT" if ok else "CHƯA ĐẠT"))
+    return 0 if ok else 1
+
+
+def cmd_grade(a):
+    """Grade the working pattern from the customer's spec."""
+    work = Work(a)
+    ps = load_pattern(work, a)
+    sp = load_spec(a)
+    pmap = measure.load_map(a.map)
+    if not sp:
+        raise ValueError("grade needs the customer's spec (--spec)")
+    order_sizes(ps, sp)
+    base = pick_base(ps, sp, a)
+    as_base(ps, base)
+    sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else list(sp["sizes"])
+    use_rul = bool(ps.meta.get("rul")) and len(ps.sizes) > 1 and not a.regrade
+    print("Kiểm tra trước khi nhảy size (size gốc %s)..." % base)
+    pre = specgrade.precheck(ps, pmap, sp, base)
+    if use_rul:
+        pre += specgrade.rul_check(ps, pmap, sp, base, sizes)
+    for r in pre:
+        if r["level"] != "INFO":
+            print("  %s %s: %s" % (LV_VI[r["level"]], r["piece"], r["msg"]))
+    fails = [r for r in pre if r["level"] == "FAIL"]
+    if fails and not a.force:
+        intro = ["**Kết luận: CHƯA NHẢY SIZE**: kiểm tra trước khi nhảy còn %d lỗi." % len(fails), "",
+                 "> Không có gì bị sửa. Nhảy size trên một rập lỗi sẽ mang lỗi đó sang mọi size."]
+        sec = [("Kiểm tra trước khi nhảy size", ["- **%s** %s: %s" % (LV_VI[r["level"]], r["piece"], r["msg"]) for r in pre])]
+        nxt = ["Sửa các lỗi trên trong CAD (hoặc sửa map / bảng thông số) rồi chạy lại. Nếu bạn chắc chắn vẫn muốn nhảy: thêm `--force`."]
+        write_report(work, a, "Nhảy size: %s" % work.stem(), ps, sp, pmap, base, None, pre, intro, sec, nxt,
+                     [("Truoc nhay size", *issue_rows(pre))])
+        work.log("grade", "DỪNG: %d lỗi trước khi nhảy" % len(fails))
+        return 1
+    if use_rul:
+        print("Nhảy size theo RUL của khách (%s), chỉ chỉnh size lệch thông số..." % os.path.basename(ps.meta["rul"]))
+    else:
+        print("Nhảy size %s từ size gốc %s theo bảng thông số..." % (", ".join(sizes), base))
+    out, info = specgrade.grade(ps, pmap, sp, base, sizes, use_rul=use_rul)
+    sizes = info["sizes_out"]
+    for n in info["notes"]:
+        print("  " + n)
+    shape = specgrade.shape_check(out, base, pmap, info)
+    how = ("theo RUL của khách `%s`, chỉnh theo `%s`" % (os.path.basename(ps.meta["rul"]), os.path.basename(a.spec))) if use_rul \
+        else "theo `%s`" % os.path.basename(a.spec)
+    wrows = work.save_pattern(out, "grade", "nhảy size %s từ size gốc %s %s" % (", ".join(sizes), base, how), layer_map=getattr(a, "layer_map", None) if not work.is_working() else None)
+    # measure what was written, read back from the file (what the CAD will see)
+    back = read_working(work)
+    inv = {new: old for old, new in work.state.get("names", {}).items()}
+    for p in back.pieces:
+        if p.name in inv:
+            p.extra["original_name"] = inv[p.name]
+    back.meta["file"] = work.pattern_path()
+    order_sizes(back, sp)
+    as_base(back, base)
+    issues = checks.run(back) + shape + wrows + [r for r in pre if r["level"] != "INFO"]
+    res = measure_all(back, pmap, sp, a)
+    ok = verdict_of(res, issues)
+    intro = ["**Kết luận: %s**" % ("ĐẠT: đã nhảy size, mọi POM và đường may đúng thông số, dáng giữ như size gốc" if ok else "CHƯA ĐẠT: xem các mục dưới"),
+             "", "> Size gốc **%s không bị sửa**. Rập làm việc: `%s` + `.rul` (các size lồng trên một chi tiết)." % (base, work.state["pattern"])]
+    sts = [st for s in sizes for st in info["sizes"].get(s, [])]
+    rul_body, rul_sheet = rul_section(ps, back, info, base, a) if use_rul else ([], None)
+    lw = getattr(work, "last_write", None) or {}
+    if lw.get("mode") == "customer":
+        rul_body += ["", "File xuất ra **là file của khách**: DXF giữ nguyên hình, layer, chữ (chỉ đổi số hiệu quy tắc khi một quy tắc "
+                     "phải tách và tên chi tiết khi đổi tên); RUL giữ nguyên tiêu đề, số hiệu quy tắc, cách ghi số. CAD đọc được file "
+                     "của khách thì đọc được file này."]
+    elif lw.get("mode") == "astm":
+        rul_body += ["", "Rập không có file RUL của khách đi kèm: ghi theo định dạng ASTM D6673 (size gốc + quy tắc ở mọi điểm + `.rul`). "
+                     "Khi import vào CAD nhớ chọn cả file `.rul`, nếu CAD chỉ hiện size gốc thì CAD chưa đọc file `.rul`."]
+    body = rul_body + ([""] if rul_body else []) + ["Mỗi size được nhảy từ size liền trước, theo hướng ra ngoài từ size gốc. Đường cong giữa hai điểm góc được giữ nguyên dáng "
+            "(xoay và co giãn theo dây cung), góc ở mỗi điểm góc giữ như size gốc, điểm trên đường gập chỉ trượt dọc đường gập.", ""]
+    body += [report.md_table(["Size", "Chi tiết", "Vòng lặp", "Góc đổi nhiều nhất (độ)", "Chưa đạt"],
+                             [[s, ", ".join(st["pieces"]), st["iterations"], "%.1f" % st["max_angle_change"], ", ".join(st["unreached"]) or "-"]
+                              for s in sizes for st in info["sizes"].get(s, [])])] if sts else []
+    sw = [r for r in shape if r["level"] in ("FAIL", "WARN")]
+    body += ["", "Kiểm tra dáng sau khi nhảy: " + ("không thấy méo dáng." if not sw else "%d điểm cần xem:" % len(sw))]
+    body += ["- **%s** %s %s: %s" % (LV_VI[r["level"]], r["piece"], r["size"], r["msg"]) for r in sw]
+    sec = [("Kiểm tra trước khi nhảy size", ["- **%s** %s: %s" % (LV_VI[r["level"]], r["piece"], r["msg"]) for r in pre] or ["Không thấy vấn đề."]),
+           ("Nhảy size và kiểm tra dáng", body)]
+    nxt = ["Mở `%s` trong CAD (để file `.rul` cùng thư mục) và xem chồng size; hình chồng size: `hinh/chong_size_<chi tiết>.svg`." % work.state["pattern"],
+           "Đo lại bất cứ lúc nào: `%s`. Đổi tên chi tiết: `%s`." % (cmdline(a, "check", work), cmdline(a, "rename", work))]
+    sheets = [("Truoc nhay size", *issue_rows(pre)), ("Kiem tra dang", *issue_rows(shape))]
+    if rul_sheet:
+        sheets.append(("Thay doi RUL", *rul_sheet))
+    write_report(work, a, "Nhảy size: %s" % work.stem(), back, sp, pmap, base, res, issues, intro, sec, nxt, sheets)
+    return 0 if ok else 1
+
+
+def rul_section(cust, out, info, base, a):
+    """What happened to the customer's RUL: per size kept / corrected / added, and every rule value changed."""
+    k = model.UNIT_MM[cust.source_unit]
+    f = "%.4f" if cust.source_unit == "in" else "%.2f"
+    pair = lambda d: "%s, %s" % (f % (d[0] / k), f % (d[1] / k))
+    rows, per = [], {}
+    for n in out.piece_names():
+        b = out.get(n, base)
+        for s in info["sizes_out"]:
+            p, c = out.get(n, s), cust.get(n, s)
+            if s == base or p is None or c is None or len(c.boundary) != len(b.boundary):
+                continue
+            for v, rid in sorted(b.grade.items()):
+                d0 = geom.sub(c.boundary[v], b.boundary[v])
+                d1 = geom.sub(p.boundary[v], b.boundary[v])
+                mv = geom.dist(d0, d1)
+                if mv > 0.05:
+                    rows.append([n, v, rid, s, pair(d0), pair(d1), "%.2f" % mv])
+                    per[s] = max(per.get(s, 0.0), mv)
+    L = ["Rập của khách là size gốc + RUL `%s`. Bước nhảy của RUL được **giữ nguyên**; size nào có POM hoặc đường may lệch "
+         "thông số quá dung sai rập thì chỉnh quy tắc ít nhất có thể, giữ dáng size đó của khách. Size gốc không đổi." %
+         os.path.basename(cust.meta.get("rul", "")), ""]
+    tbl = []
+    for s in info["sizes_out"]:
+        if s == base:
+            tbl.append([s, "size gốc, không đổi"])
+        elif s in info.get("added_sizes", []):
+            tbl.append([s, "size mới (không có trong RUL): nối tiếp bước nhảy RUL rồi chỉnh theo thông số"])
+        elif s not in per:
+            tbl.append([s, "giữ nguyên RUL của khách"])
+        else:
+            tbl.append([s, "đã chỉnh: dời nhiều nhất %.2f mm so với RUL của khách" % per[s]])
+    L += [report.md_table(["Size", "Kết quả"], tbl), ""]
+    head = ["Chi tiết", "Điểm", "Quy tắc", "Size", "RUL khách (dx, dy) %s" % cust.source_unit, "Mới (dx, dy) %s" % cust.source_unit, "Dời mm"]
+    if rows:
+        L += ["Quy tắc đã chỉnh (%d dòng%s):" % (len(rows), ", đủ trong sheet `Thay doi RUL`" if len(rows) > 60 else ""), "",
+              report.md_table(head, rows[:60])]
+    else:
+        L += ["Không quy tắc nào của khách phải chỉnh."]
+    return L, (head, rows)
+
+
+def cmd_rename(a):
+    """Piece names in Vietnamese without accents, in the working pattern."""
+    work = Work(a)
+    ps = load_pattern(work, a)
+    mapping, notes = names.rename_pieces(ps, names.load_glossary(a.name_map))
+    for n in notes:
+        print("  ! " + n)
+    if not mapping:
+        print("Tên chi tiết đã là chữ không dấu, không cần đổi.")
+        return 0
+    old = work.state.get("names", {})
+    inv = {v: k for k, v in old.items()}
+    for cur, new in mapping.items():
+        orig = inv.get(cur, cur)
+        old[orig] = new
+    work.state["names"] = old
+    for p in ps.pieces:
+        p.extra.pop("original_name", None)
+    rows = [[names.rescue_mojibake(o), n] for o, n in mapping.items()]
+    print(report.md_table(["Tên cũ", "Tên mới"], rows))
+    ps.sample_size = ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+    work.save_pattern(ps, "rename", "đổi tên %d chi tiết: %s" % (len(rows), ", ".join("%s → %s" % (o, n) for o, n in rows)),
+                      layer_map=getattr(a, "layer_map", None) if not work.is_working() else None)
+    print("Đã đổi tên trong rập làm việc %s (map đo viết bằng tên cũ vẫn dùng được)." % work.pattern_path())
     return 0
 
 
@@ -769,141 +750,76 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="datpm", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def common(p, pattern=True):
-        if pattern:
-            p.add_argument("file")
-            p.add_argument("--units", help="unit of the DXF coordinates if not detected: mm, cm, in")
-            p.add_argument("--layer-map", help="JSON {layer name: ASTM layer number} for named layers")
-            p.add_argument("--sizes", help="size order, comma separated (also used to read sizes from block names)")
-            p.add_argument("--rul", help="RUL grade rule table that goes with the DXF (default: <name>.rul next to it)")
-            p.add_argument("--no-rul", action="store_true", help="read only the sizes drawn in the DXF, ignore a .rul next to it")
-            p.add_argument("--encoding", help="text encoding of the DXF if names read wrong: gbk, big5, cp1258, cp1252, utf-8")
-            p.add_argument("--keep-names", action="store_true",
-                           help="keep Chinese/Vietnamese piece names as they are (default: Vietnamese, no accents, upper case: THANTRUOC)")
-            p.add_argument("--name-map", help="JSON glossary for piece names, e.g. {\"领座\": \"Chân cổ\"}")
-        p.add_argument("--out", help="output folder")
-        p.add_argument("--unit", help="unit for reports: cm, mm, in")
+    def common(p):
+        p.add_argument("file", help="pattern file (DXF, or DXF + .rul of the same name)")
+        p.add_argument("--out", help="working folder (default: 'out' next to the pattern file)")
+        p.add_argument("--new", action="store_true", help="start the working folder again from this file")
+        p.add_argument("--from-source", action="store_true", help="read the original file, not the working pattern")
+        p.add_argument("--units", help="unit of the DXF coordinates if not detected: mm, cm, in")
+        p.add_argument("--layer-map", help="JSON {layer name: ASTM layer number} for named layers")
+        p.add_argument("--sizes", help="size order of the DXF, comma separated (also read from block names)")
+        p.add_argument("--rul", help="RUL grade rule table of the DXF (default: <name>.rul next to it)")
+        p.add_argument("--no-rul", action="store_true", help="ignore a .rul next to the DXF")
+        p.add_argument("--encoding", help="text encoding of the DXF if names read wrong: gbk, big5, cp1258, cp1252, utf-8")
+        p.add_argument("--unit", help="unit of the report (default: the spec's unit)")
+        p.add_argument("--frac", type=int, default=16, help="inch fractions to 1/N in the report (default 16)")
+        p.add_argument("--base", help="base (sample) size, if the file does not say it")
 
-    p = sub.add_parser("inspect")
+    def specargs(p, required=False):
+        p.add_argument("--spec", required=required, help="customer spec sheet (xlsx, csv, json)")
+        p.add_argument("--spec-unit", help="unit of the spec if not detected: cm, in, mm")
+        p.add_argument("--spec-sizes", help="size columns of the spec, comma separated, if not detected")
+        p.add_argument("--sheet", help="sheet name of the spec workbook")
+        p.add_argument("--header-row", type=int, help="row of the size labels in the spec (1 = first)")
+        p.add_argument("--default-tol", type=float, help="tolerance (spec unit) for POM without one")
+
+    p = sub.add_parser("review", help="first step: check everything, change nothing")
+    common(p)
+    specargs(p)
+    p.add_argument("--map", help="POM map JSON (how each POM is measured on the pattern)")
+    p.set_defaults(fn=cmd_review)
+    p = sub.add_parser("check", help="measure the working pattern against the spec")
+    common(p)
+    specargs(p, True)
+    p.add_argument("--map", required=True)
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("grade", help="grade from the customer's spec, keeping the base shape")
+    common(p)
+    specargs(p, True)
+    p.add_argument("--map", required=True)
+    p.add_argument("--grade-sizes", help="only these sizes, comma separated (default: every size of the spec)")
+    p.add_argument("--force", action="store_true", help="grade even when the check before grading found errors")
+    p.add_argument("--regrade", action="store_true", help="base size + RUL: ignore the customer's grade steps and grade again "
+                   "from the spec only (default: keep the RUL steps, correct only the sizes that miss the spec)")
+    p.set_defaults(fn=cmd_grade)
+    p = sub.add_parser("rename", help="piece names in Vietnamese, no accents, upper case")
+    common(p)
+    p.add_argument("--name-map", help="JSON glossary, e.g. {\"领座\": \"Chân cổ\"}")
+    p.set_defaults(fn=cmd_rename)
+    p = sub.add_parser("inspect", help="what is in the file")
     common(p)
     p.set_defaults(fn=cmd_inspect)
-    p = sub.add_parser("points")
+    p = sub.add_parser("points", help="numbered points of each piece, to write the POM map")
     common(p)
     p.add_argument("--piece")
     p.add_argument("--size")
     p.add_argument("--turns-only", action="store_true")
     p.set_defaults(fn=cmd_points)
-    p = sub.add_parser("spec")
+    p = sub.add_parser("spec", help="read and check the customer spec")
     p.add_argument("file")
-    p.add_argument("--unit", help="unit of the spec values if the sheet does not say: cm or in")
-    p.add_argument("--sizes", help="size column labels, comma separated, if not detected")
-    p.add_argument("--sheet", help="sheet name or number (xlsx)")
-    p.add_argument("--header-row", type=int, help="row number of the size header")
     p.add_argument("--out")
+    p.add_argument("--unit")
+    p.add_argument("--sizes")
+    p.add_argument("--sheet")
+    p.add_argument("--header-row", type=int)
     p.set_defaults(fn=cmd_spec)
-
-    def specargs(p):
-        p.add_argument("--spec", help="customer spec: xlsx, csv or spec.json")
-        p.add_argument("--spec-unit", help="unit of the spec if the sheet does not say")
-        p.add_argument("--spec-sizes", help="size labels of the spec if not detected")
-        p.add_argument("--sheet")
-        p.add_argument("--header-row", type=int)
-        p.add_argument("--map", help="POM map JSON: how each POM is measured on the pattern")
-        p.add_argument("--default-tol", type=float, help="tolerance for POMs without one (spec unit)")
-        p.add_argument("--no-integrity", action="store_true", help="skip piece integrity checks")
-        p.add_argument("--nest", action="store_true", help="also check the graded nest (increments, crossings)")
-
-    def fitargs(p):
-        p.add_argument("--repair", action="store_true", help="clean the pattern first (duplicate points, spikes, loops, stray notches)")
-        p.add_argument("--no-repair", action="store_true", help=argparse.SUPPRESS)
-        p.add_argument("--fix-base", action="store_true",
-                       help="also change the base (sample) size; without it the base size is never modified")
-        p.add_argument("--fit-goal", type=float, default=0.25,
-                       help="fit each POM/seam to this fraction of its tolerance (default 0.25)")
-        p.add_argument("--max-move", type=float, default=4.0,
-                       help="largest move of one point, in cm (default 4)")
-        p.add_argument("--time-limit", type=float, default=None,
-                       help="seconds the fit may take before it stops with a partial result (default: no limit)")
-
-    p = sub.add_parser("check")
-    common(p)
-    specargs(p)
-    p.set_defaults(fn=cmd_check)
-    p = sub.add_parser("review")
-    common(p)
-    specargs(p)
-    p.add_argument("--base", help="base (sample) size")
-    p.add_argument("--no-proposal", action="store_true", help="skip the fix proposal (faster on large patterns)")
-    p.add_argument("--time-limit", type=float, default=120.0,
-                   help="seconds the fix proposal may take before it stops with a partial result (default 120)")
-    p.set_defaults(fn=cmd_review)
-    p = sub.add_parser("measure")
-    common(p)
-    specargs(p)
-    p.set_defaults(fn=lambda a: (setattr(a, "no_integrity", True), cmd_check(a))[1])
-    p = sub.add_parser("grade")
-    p.add_argument("--split-sizes", action="store_true",
-                   help="ALSO write <name>_tach_size.dxf with every size as its own piece; only when the user asks for it")
-    common(p)
-    specargs(p)
-    p.add_argument("--rules", required=True, help="grade rules JSON")
-    p.add_argument("--base", help="base (sample) size")
-    p.add_argument("--grade-sizes", help="sizes to produce, comma separated (default: rules or spec sizes)")
-    p.add_argument("--dxf-unit", help="unit of the written DXF/RUL: mm (default) or in")
-    fitargs(p)
-    p.add_argument("--fit", action="store_true", help="after grading, correct the graded sizes to the spec (only when the user asked)")
-    p.add_argument("--no-fit", action="store_true", help=argparse.SUPPRESS)
-    p.set_defaults(fn=cmd_grade)
-    p = sub.add_parser("repair")
-    p.add_argument("--split-sizes", action="store_true",
-                   help="ALSO write <name>_tach_size.dxf with every size as its own piece; only when the user asks for it")
-    common(p)
-    p.add_argument("--map", help="POM map: written again with the new vertex numbers")
-    p.add_argument("--dxf-unit")
-    p.set_defaults(fn=cmd_repair)
-    p = sub.add_parser("fix")
-    p.add_argument("--split-sizes", action="store_true",
-                   help="ALSO write <name>_tach_size.dxf with every size as its own piece; only when the user asks for it")
-    common(p)
-    specargs(p)
-    fitargs(p)
-    p.add_argument("--rules", help="grade rules JSON: only ruled points move, along the axes they grade")
-    p.add_argument("--base")
-    p.add_argument("--sizes-only", help="correct only these sizes, comma separated")
-    p.add_argument("--confirm", action="store_true",
-                   help="apply the correction and write fixed.dxf; without it fix only shows the proposal")
-    p.add_argument("--dxf-unit")
-    p.set_defaults(fn=cmd_fix)
-    p = sub.add_parser("expand")
-    common(p)
-    p.set_defaults(fn=cmd_expand)
-    p = sub.add_parser("rules")
-    common(p)
-    p.add_argument("--base")
-    p.add_argument("--all-points", action="store_true", help="list curve points too")
-    p.set_defaults(fn=cmd_rules)
-    p = sub.add_parser("adjust")
-    p.add_argument("--split-sizes", action="store_true",
-                   help="ALSO write <name>_tach_size.dxf with every size as its own piece; only when the user asks for it")
-    common(p)
-    specargs(p)
-    p.add_argument("--moves", required=True, help="JSON of point moves (see references/pom-map-format.md)")
-    p.add_argument("--dxf-unit")
-    p.set_defaults(fn=cmd_adjust)
-    p = sub.add_parser("export")
-    p.add_argument("--split-sizes", action="store_true",
-                   help="ALSO write <name>_tach_size.dxf with every size as its own piece; only when the user asks for it")
-    common(p)
-    p.add_argument("--format", choices=["dxf", "svg"], default="dxf")
-    p.add_argument("--dxf-unit")
-    p.set_defaults(fn=cmd_export)
     p = sub.add_parser("selftest")
     p.set_defaults(fn=cmd_selftest)
     a = ap.parse_args(argv)
     try:
         return a.fn(a)
-    except (ValueError, measure.MapError, FileNotFoundError, KeyError) as e:
-        print("!! %s: %s" % (type(e).__name__, e))
+    except (ValueError, measure.MapError, OSError) as e:
+        print("!! %s" % e)
         return 2
 
 
