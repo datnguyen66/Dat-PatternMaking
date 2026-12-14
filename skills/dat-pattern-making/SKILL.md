@@ -38,9 +38,19 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 - Mọi điểm đều có quy tắc nhảy riêng ghi đúng layer của nó (ASTM D6673: nhãn `# n` đặt tại điểm, trên layer của điểm): đường cắt (1), bấm (4), **đường nội bộ (8), lỗ khoan (13), đường may (14)**. Điểm trùng chỗ và nhảy như nhau dùng **cùng một số quy tắc**, để CAD không gắn nhầm quy tắc (góc bị kéo dài, đường nội bộ toả ra lung tung).
 - Hình `hinh/chong_size_*.svg` vẽ **từ file đã xuất, đọc lại**, có cả đường nội bộ và lỗ khoan: hình là cái CAD sẽ hiện.
 
+- **Định dạng file xuất ra:**
+  - Khách gửi DXF + RUL: rập xuất ra **là file của khách** (DXF giữ nguyên, RUL giữ tiêu đề, đơn vị, cách ghi số, chỉ đổi số cần chỉnh). CAD đọc được file khách thì dựng size file này y như vậy. Nếu rập làm việc trong `out` đang là định dạng của skill (`GRADE RULE TABLE: DATPM`, do bản cũ để lại), lệnh tự **làm lại từ file của khách** (giữ tên đã đổi), không làm tiếp trên file cũ. Phải ghi theo định dạng của skill (`--regrade`, hoặc không ghi kiểu khách được) thì vẫn dùng **đơn vị và cách ghi RUL của khách**.
+  - Khách không gửi RUL: ghi theo ASTM, **mặc định inch** (`--out-units mm` nếu cần). "METRIC" mỗi CAD hiểu một kiểu (mm hay cm), nên các size bị nhảy xa gấp 10 lần; inch thì CAD nào cũng hiểu giống nhau.
+- Báo cáo có mục **"Đối chiếu sau khi import vào CAD"**: số chi tiết phải thấy, và với mỗi chi tiết, số quy tắc của điểm dời nhiều nhất ở từng size. Bảng quy tắc trong CAD phải ra đúng các số đó.
+
+**Import vào CAD (nói cho người dùng):**
+- `.dxf` và `.rul` cùng tên, cùng thư mục.
+- Optitex: File > Import, định dạng **AAMA**, **BỎ TÍCH "Don't build Sizes"**. Tích ô này thì Optitex **không nhảy size**: mỗi size thành một chi tiết riêng, chồng lên nhau ở cùng chỗ (nhìn như lồng size, nhưng ô Rules trống, và sang Lectra thành 6 chi tiết × 8 size rời nhau). Đó không phải rập đã nhảy, không giao sản xuất.
+- Đúng là: mỗi chi tiết là **một** chi tiết có đủ size, bảng quy tắc có số, số khớp mục "Đối chiếu sau khi import vào CAD".
+
 **Người dùng nói "mở trong CAD bị méo dáng / nhảy sai":**
 1. Hỏi (hoặc xem) ảnh chụp CAD và file: rập khách (`.dxf` + `.rul`), `<tên>_DATPM.dxf` + `.rul`, `NHAT_KY.md`.
-2. Kiểm tra cách import trước: file `.rul` cùng tên cùng thư mục; Optitex: chọn định dạng AAMA/ASTM, **bỏ chọn "Don't build Sizes"**, xem Setup > Layers Table (đường may có thể vào thành đường nội bộ). Size gốc CAD hiện có đúng size gốc trong báo cáo không.
+2. Kiểm tra cách import trước (như trên). Xem dòng đầu `.rul` xuất ra: khách có RUL mà file ra là `GRADE RULE TABLE: DATPM` thì rập làm việc là của bản cũ: chạy lại `grade` (bản này tự làm lại từ file khách). So số quy tắc trong CAD với mục "Đối chiếu sau khi import vào CAD": gấp 10 hay 25,4 lần là lẫn đơn vị. Size gốc CAD hiện có đúng size gốc trong báo cáo không.
 3. Chạy `check` trên rập làm việc: xem dòng đọc lại trong nhật ký, báo cáo dáng, hình chồng size.
 4. Nhảy sai thật thì chạy lại `grade` (theo RUL của khách, hoặc `--regrade` khi người dùng muốn nhảy lại toàn bộ theo thông số), rồi đọc lại báo cáo. Không bao giờ xoá nhảy size, không tự sửa file.
 5. Báo người dùng chỗ sai là gì (điểm nào, quy tắc nào, size nào) và đã sửa thế nào.

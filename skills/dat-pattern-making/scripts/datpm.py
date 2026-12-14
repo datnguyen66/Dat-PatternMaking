@@ -95,6 +95,14 @@ class Work:
             return p
         return self.state["source"]
 
+    def source_rul(self):
+        """The customer's own RUL (sent with the base size), or None."""
+        r = self.state.get("source_rul")
+        if r and os.path.exists(r):
+            return r
+        r = dxfio.sibling_rul(self.state["source"]) if self.state.get("source") else None
+        return r
+
     def is_working(self):
         return self.current() != self.state["source"]
 
@@ -170,6 +178,7 @@ class Work:
                 self.state["pattern"] = name
                 self.state["read"] = rd
                 self.state["sizes"] = list(ps.sizes)
+                self.state["write_mode"] = "customer"
                 self.log(action, detail + " → `%s` + `%s` (định dạng file của khách, chỉ đổi số trong RUL: %d quy tắc đổi giá trị, "
                          "%d quy tắc tách, %d quy tắc thêm; đọc lại khớp từng điểm mọi size, lệch lớn nhất %.3f mm)" % (
                              name, os.path.splitext(name)[0] + ".rul", len(summ["changed"]), len(summ["split"]), len(summ["added"]), worst))
@@ -177,8 +186,12 @@ class Work:
             for f in (tmp, tmp_rul):
                 if os.path.exists(f):
                     os.remove(f)
-        ou = "in" if ps.source_unit == "in" else "mm"
-        rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size)
+        # the skill's own format. With the customer's RUL: written in ITS unit and layout. Without:
+        # in inches unless asked otherwise, the one unit every CAD reads the same way ("METRIC" is
+        # read as mm by some systems and as cm by others, which makes sizes grade 10 times too far)
+        like = self.source_rul() if len(ps.sizes) > 1 else None
+        ou = getattr(self, "out_units", None) or "in"
+        rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size, like_rul=like)
         if not rul:   # one size only: no rule table, remove an old one
             old = os.path.splitext(path)[0] + ".rul"
             if os.path.exists(old):
@@ -186,6 +199,7 @@ class Work:
         self.state["read"] = {}
         self.state["pattern"] = name
         self.state["sizes"] = list(ps.sizes)
+        self.state["write_mode"] = "astm"
         worst, probs = self.verify(ps, path, {})
         self.last_write = {"mode": "astm", "worst": worst, "problems": probs}
         self.log(action, detail + " → `%s`%s (%s)" % (
@@ -226,6 +240,16 @@ def load_pattern(work, a):
             lm = json.load(f)
     sizes = [s.strip() for s in a.sizes.split(",")] if getattr(a, "sizes", None) else None
     src = not work.is_working()
+    srul = None if getattr(a, "no_rul", False) else work.source_rul()
+    if not src and srul and work.state.get("write_mode") != "customer":
+        # the working pattern was written in the skill's own ASTM format (older version, or a fallback)
+        # although the customer sent base size + RUL: never go on from it. Start again from the
+        # customer's files (base size and names kept), so the output is written the customer's way.
+        print("  ! rập làm việc đang ở định dạng ASTM của skill (DATPM) trong khi khách gửi DXF + RUL: "
+              "làm lại từ file của khách %s + %s, giữ tên chi tiết đã đổi" % (
+                  os.path.basename(work.state["source"]), os.path.basename(srul)))
+        path, src = work.state["source"], True
+    healed = work.is_working() and path == work.state["source"]
     if src and getattr(a, "no_rul", False):
         ps = dxfio.read_pattern(path, layer_map=lm, units=getattr(a, "units", None), size_list=sizes, encoding=getattr(a, "encoding", None))
     elif src:
@@ -233,11 +257,16 @@ def load_pattern(work, a):
                                size_list=sizes, encoding=getattr(a, "encoding", None))
     else:
         ps = read_working(work)
+    if healed:
+        for p in ps.pieces:     # names given by `rename` before, on the working pattern
+            p.name = work.state["names"].get(p.name, p.name)
     inv = {new: old for old, new in work.state.get("names", {}).items()}
     for p in ps.pieces:
         if p.name in inv:
             p.extra["original_name"] = inv[p.name]
     ps.meta["file"] = path
+    if src and ps.meta.get("rul") and path == work.state["source"]:
+        work.state["source_rul"] = os.path.abspath(ps.meta["rul"])
     if src and not work.state.get("source_sizes"):
         work.state["source_sizes"] = list(ps.sizes)
     print("Rập đang dùng: %s%s" % (path, " (rập làm việc)" if not src else " (rập gốc)"))
@@ -635,6 +664,7 @@ def cmd_grade(a):
     base = pick_base(ps, sp, a)
     as_base(ps, base)
     sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else list(sp["sizes"])
+    work.out_units = getattr(a, "out_units", None)
     use_rul = bool(ps.meta.get("rul")) and len(ps.sizes) > 1 and not a.regrade
     print("Kiểm tra trước khi nhảy size (size gốc %s)..." % base)
     pre = specgrade.precheck(ps, pmap, sp, base)
@@ -695,6 +725,7 @@ def cmd_grade(a):
                           "trong báo cáo: khớp, lệch lớn nhất %.3f mm." % lw.get("worst", 0.0)) if not lw.get("problems") else
                      ("**FILE XUẤT RA KHÔNG KHỚP BÁO CÁO** ở %d chỗ (lệch tới %.2f mm): KHÔNG dùng file này cho sản xuất, "
                       "xem các dòng LỖI 'File xuất ra đọc lại không đúng'." % (len(lw["problems"]), lw.get("worst", 0.0)))]
+    cad_body, cad_sheet = cad_table(work)
     body = rul_body + ([""] if rul_body else []) + ["Mỗi size được nhảy từ size liền trước, theo hướng ra ngoài từ size gốc. Đường cong giữa hai điểm góc được giữ nguyên dáng "
             "(xoay và co giãn theo dây cung), góc ở mỗi điểm góc giữ như size gốc, điểm trên đường gập chỉ trượt dọc đường gập.", ""]
     body += [report.md_table(["Size", "Chi tiết", "Vòng lặp", "Góc đổi nhiều nhất (độ)", "Chưa đạt"],
@@ -705,13 +736,53 @@ def cmd_grade(a):
     body += ["- **%s** %s %s: %s" % (LV_VI[r["level"]], r["piece"], r["size"], r["msg"]) for r in sw]
     sec = [("Kiểm tra trước khi nhảy size", ["- **%s** %s: %s" % (LV_VI[r["level"]], r["piece"], r["msg"]) for r in pre] or ["Không thấy vấn đề."]),
            ("Nhảy size và kiểm tra dáng", body)]
+    if cad_body:
+        sec.append(("Đối chiếu sau khi import vào CAD", cad_body))
     nxt = ["Mở `%s` trong CAD (để file `.rul` cùng thư mục) và xem chồng size; hình chồng size: `hinh/chong_size_<chi tiết>.svg`." % work.state["pattern"],
            "Đo lại bất cứ lúc nào: `%s`. Đổi tên chi tiết: `%s`." % (cmdline(a, "check", work), cmdline(a, "rename", work))]
     sheets = [("Truoc nhay size", *issue_rows(pre)), ("Kiem tra dang", *issue_rows(shape))]
     if rul_sheet:
         sheets.append(("Thay doi RUL", *rul_sheet))
+    if cad_sheet:
+        sheets.append(("Doi chieu CAD", *cad_sheet))
     write_report(work, a, "Nhảy size: %s" % work.stem(), back, sp, pmap, base, res, issues, intro, sec, nxt, sheets)
     return 0 if ok else 1
+
+
+def cad_table(work):
+    """Numbers to look at in the CAD after import: for each piece the rule of the point that moves
+    most, every size, as written in the file. The CAD's rule table must show the same numbers
+    (or their size-to-size steps when it shows steps); 10x or 25.4x bigger = a unit mix-up."""
+    path = work.pattern_path()
+    rul = path and dxfio.sibling_rul(path)
+    if not rul:
+        return [], None
+    rd = work.state.get("read") or {}
+    raw = dxfio.read_pattern(path, units=rd.get("units"), encoding=rd.get("encoding"))
+    info = dxfio.read_rul(rul, raw.source_unit)
+    u = {"in": "inch", "mm": "mm", "cm": "cm"}.get(info["unit"], info["unit"])
+    sizes = info["sizes"]
+    rows = []
+    for p in raw.pieces:
+        best = None
+        for k, rid in p.grade.items():
+            r = info["rules"].get(rid)
+            if not r:
+                continue
+            m = max(abs(v[0]) + abs(v[1]) for v in r.values())
+            if best is None or m > best[0]:
+                best = (m, k, rid, r)
+        if best:
+            _, k, rid, r = best
+            rows.append([p.name, k, rid] + ["%g, %g" % r.get(s, (0, 0)) for s in sizes])
+    head = ["Chi tiết", "Điểm", "Quy tắc"] + ["%s (dx, dy %s)" % (s, u) for s in sizes]
+    L = ["Sau khi import (Optitex: định dạng AAMA, **bỏ tích \"Don't build Sizes\"**; Lectra: DXF + RUL), mỗi chi tiết phải là "
+         "**một** chi tiết có đủ %d size (%s), không phải %d chi tiết rời. Chọn điểm ghi dưới đây, bảng quy tắc của CAD phải ra "
+         "**đúng các số này** (đơn vị %s, so với size gốc %s; CAD hiện theo bước thì là hiệu giữa hai size liền nhau). "
+         "Số trong CAD gấp 10 lần hay 25,4 lần là CAD đọc sai đơn vị: chọn lại đơn vị khi import." % (
+             len(sizes), " ".join(sizes), len(sizes) * len(raw.pieces), u, info["sample"]), "",
+         report.md_table(head, rows)]
+    return L, (head, rows)
 
 
 def rul_section(cust, out, info, base, a):
@@ -849,6 +920,8 @@ def main(argv=None):
     p.add_argument("--force", action="store_true", help="grade even when the check before grading found errors")
     p.add_argument("--regrade", action="store_true", help="base size + RUL: ignore the customer's grade steps and grade again "
                    "from the spec only (default: keep the RUL steps, correct only the sizes that miss the spec)")
+    p.add_argument("--out-units", choices=["in", "mm"], help="unit of the written DXF + RUL when the customer sent no RUL "
+                   "(default: in, read the same way by every CAD; with the customer's RUL its unit is always used)")
     p.set_defaults(fn=cmd_grade)
     p = sub.add_parser("rename", help="piece names in Vietnamese, no accents, upper case")
     common(p)

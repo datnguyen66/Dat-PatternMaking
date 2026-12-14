@@ -652,6 +652,48 @@ def test_grading_is_never_thrown_away():
     assert not os.path.exists(os.path.join(d, "tee_graded_DATPM.dxf"))
 
 
+def test_an_old_skill_format_working_pattern_is_rebuilt_from_the_customer_files():
+    d = os.path.join(TMP, "heal")
+    dxf, bad = _customer(d, err=0.0, chinese=True)
+    pm = load("pom_map.json")
+    pm["aliases"] = {"FRONT": "前片", "BACK": "后片", "SLEEVE": "袖子"}
+    mp = os.path.join(d, "map.json")
+    json.dump(pm, open(mp, "w", encoding="utf-8"), ensure_ascii=False)
+    out = os.path.join(d, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", mp, "--out", out]
+    datpm.main(["grade", dxf] + args + ["--regrade"])       # skill's own format (like an older version)
+    st = json.load(open(os.path.join(out, "datpm_state.json"), encoding="utf-8"))
+    assert st["write_mode"] == "astm"
+    # even then the table is written the customer's way: same header, unit, number format
+    a = open(os.path.join(d, "cust.rul"), encoding="latin-1").read().splitlines()
+    b = open(os.path.join(out, "cust_DATPM.rul"), encoding="latin-1").read().splitlines()
+    assert a[:7] == b[:7]
+    datpm.main(["rename", dxf, "--out", out])
+    datpm.main(["grade", dxf] + args)                        # goes back to the customer's files
+    st = json.load(open(os.path.join(out, "datpm_state.json"), encoding="utf-8"))
+    assert st["write_mode"] == "customer"
+    log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read().splitlines()[-1]
+    assert "định dạng file của khách" in log and "đọc lại khớp" in log, log
+    g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
+    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
+    rep = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+    assert "Đối chiếu sau khi import vào CAD" in rep
+
+
+def test_without_a_customer_rul_the_skill_writes_inches():
+    d = os.path.join(TMP, "inch")
+    os.makedirs(d, exist_ok=True)
+    src = os.path.join(d, "tee.dxf")
+    shutil.copy(os.path.join(EX, "tee_base_M.dxf"), src)
+    out = os.path.join(d, "out")
+    rc = datpm.main(["grade", src, "--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out])
+    assert rc == 0
+    rul = open(os.path.join(out, "tee_DATPM.rul"), encoding="latin-1").read()
+    assert "UNITS: ENGLISH" in rul
+    g = dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf"))
+    assert g.source_unit == "in" and g.sizes == ["S", "M", "L", "XL"]
+
+
 if __name__ == "__main__":
     import io
     import contextlib

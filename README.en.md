@@ -39,7 +39,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade pattern.dxf --spec spec.
 | Inspect a pattern file: pieces, sizes, unit, layers, grain lines, notches, sew lines | `inspect` | summary, SVG |
 | Number the points of a piece to write the POM map | `points` | point list + SVG |
 | Read and sanity-check the spec sheet | `spec` | spec table, warnings |
-| Test the engine | `selftest` | 28 tests |
+| Test the engine | `selftest` | 30 tests |
 
 ### One folder, one pattern
 
@@ -59,6 +59,8 @@ out/
 When the customer sends a base size + RUL, `<name>_DATPM.dxf/.rul` **is the customer's own file**: the DXF is unchanged byte for byte, the RUL keeps its header, rule numbers and number format; only the values of the rules that need a correction change. If Optitex, Gerber or Lectra reads the customer's file, it reads this one (every size nested on one piece, not just the base).
 
 **The written pattern is exactly what the report shows.** Every point gets its own grade rule on its own layer (cut line, notches, internal lines, drill holes, sew lines), and points at one place share one rule number, so the CAD system cannot hang the wrong rule on a point. After every write the skill reads the file back the way a CAD builds the sizes and compares **every point of every size** with the report; a mismatch is a FAIL. The skill **never removes the grading** to "fix" a shape: writing a graded pattern as one size is refused.
+
+**Importing into a CAD system:** keep `.dxf` and `.rul` with the same name in one folder. Optitex: AAMA format, **"Don't build Sizes" unchecked** (checked, every size becomes a separate piece stacked on the others: not a graded pattern, and Lectra then shows the sizes as separate pieces). Without a customer RUL the skill writes **inches** (read the same way by every CAD); with one, it writes the customer's unit and layout. The report's **"Đối chiếu sau khi import vào CAD"** section gives rule values to compare in the CAD.
 
 ### Reads
 - **AAMA / ASTM D6673 DXF** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D), and plain DXF (AutoCAD, Illustrator) with named layers.
@@ -150,7 +152,7 @@ skills/dat-pattern-making/
                              seam walking, production checklist, troubleshooting, glossary
   templates/                 POM maps for tops/pants, layer map, spec template, piece-name glossary
   examples/basic-tee/        complete worked example
-  tests/                     test_datpm.py (28 tests), make_example.py
+  tests/                     test_datpm.py (30 tests), make_example.py
 ```
 
 ## Reliability and limits

@@ -39,7 +39,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade rap.dxf --spec thongso.x
 | Xem file rập: chi tiết, size, đơn vị, layer, canh sợi, bấm, đường may | `inspect` | bảng tóm tắt, SVG |
 | Đánh số điểm rập để viết map đo | `points` | danh sách điểm + SVG |
 | Đọc và soát lỗi bảng thông số | `spec` | bảng thông số, cảnh báo |
-| Tự kiểm tra engine | `selftest` | 28 bài test |
+| Tự kiểm tra engine | `selftest` | 30 bài test |
 
 ### Một thư mục, một rập
 
@@ -59,6 +59,8 @@ out/
 Khách gửi size gốc + RUL thì `<tên>_DATPM.dxf/.rul` **chính là file của khách**: DXF giữ nguyên từng byte, RUL giữ nguyên tiêu đề, số hiệu quy tắc, cách ghi số; chỉ các con số của quy tắc cần chỉnh thay đổi. Optitex, Gerber hay Lectra đọc được file của khách thì đọc được file này (các size lồng trên một chi tiết, không chỉ size gốc).
 
 **Rập xuất ra đúng như hình báo cáo.** Mọi điểm có quy tắc nhảy riêng trên đúng layer của nó (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may), điểm trùng chỗ dùng chung một số quy tắc, để CAD không gắn nhầm. Mỗi lần ghi, skill đọc lại file vừa xuất như CAD dựng các size và so **từng điểm của mọi size** với báo cáo; không khớp thì báo LỖI. Skill **không bao giờ bỏ nhảy size** để "sửa" dáng: rập có nhiều size mà ghi ra chỉ còn size gốc thì bị từ chối.
+
+**Import vào CAD:** để `.dxf` và `.rul` cùng tên, cùng thư mục. Optitex: định dạng AAMA, **bỏ tích "Don't build Sizes"** (tích ô này thì mỗi size thành một chi tiết rời chồng lên nhau, không phải rập đã nhảy; sang Lectra sẽ thấy các size tách rời). Khách không gửi RUL thì skill ghi **inch** (CAD nào cũng hiểu giống nhau); khách có RUL thì ghi đúng đơn vị và cách ghi của khách. Báo cáo có mục **"Đối chiếu sau khi import vào CAD"** để so số quy tắc trong CAD.
 
 ### Đọc được
 - **DXF AAMA / ASTM D6673** (Gerber AccuMark, Lectra Modaris, Optitex, Tukatech, Browzwear, CLO3D, Valentina/Seamly2D) và DXF thường (AutoCAD, Illustrator) với layer đặt tên.
@@ -148,7 +150,7 @@ skills/dat-pattern-making/
                              đi đường may, checklist sản xuất, sự cố, thuật ngữ
   templates/                 map đo áo/quần, layer map, spec mẫu, từ điển tên chi tiết
   examples/basic-tee/        ví dụ hoàn chỉnh
-  tests/                     test_datpm.py (28 test), make_example.py
+  tests/                     test_datpm.py (30 test), make_example.py
 ```
 
 ## Độ tin cậy và giới hạn

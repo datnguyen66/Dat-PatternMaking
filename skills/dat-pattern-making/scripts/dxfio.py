@@ -837,7 +837,7 @@ def read_rul(path, file_unit=None):
 
 def write_rul(path, sizes, sample, rules_mm, unit="mm", table="DATPM"):
     k = UNIT_MM[unit]
-    nd = 4 if unit == "in" else 2
+    nd = 5 if unit == "in" else 2
     out = ["ASTM/D6673/10", "UNITS: %s" % ("ENGLISH" if unit == "in" else "METRIC"),
            "GRADE RULE TABLE: %s" % table, "NUMBER OF SIZES: %d" % len(sizes),
            "SIZE LIST: %s" % " ".join(sizes), "SAMPLE SIZE: %s" % sample]
@@ -887,7 +887,7 @@ class DxfWriter:
         self.entities = []
 
     def c(self, v):
-        return "%.4f" % (v * self.k)
+        return ("%.5f" if self.unit == "in" else "%.4f") % (v * self.k)
 
     @staticmethod
     def pair(code, val):
@@ -1049,7 +1049,7 @@ def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None,
 
 
 # ---------------------------------------------------------------- graded output (sizes nested, never split)
-def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
+def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like_rul=None):
     """Write a graded pattern the way CAD systems exchange it: ONLY the base size, with a grade rule
     number on every point, plus an ASTM .RUL table next to it (same name). The CAD system reads it
     back as ONE piece per pattern with every size nested on it, as in the customer's original file.
@@ -1140,9 +1140,17 @@ def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
                 fails.append("%s: the internal lines / drill holes / sew lines do not have the same points in every "
                              "size; they were written without rules (the CAD system will move them its own way)" % name)
         out.pieces.append(q)
+    if like_rul:
+        # the customer's own RUL decides the unit of BOTH files and how the table is written: a CAD
+        # system that reads the customer's files reads ours the same way
+        unit = read_rul(like_rul)["unit"]
     write_pattern(out, path, unit=unit, sizes=[base], with_grade=True, style=style, encoding=encoding)
     rul = os.path.splitext(path)[0] + ".rul"
-    write_rul(rul, sizes, base, rules, unit, out.grade_table)
+    if like_rul:
+        k = UNIT_MM[unit]
+        write_rul_like(like_rul, rul, sizes, base, {r: {sz: (v[0] / k, v[1] / k) for sz, v in vals.items()} for r, vals in rules.items()})
+    else:
+        write_rul(rul, sizes, base, rules, unit, out.grade_table)
     return rul, fails
 
 
@@ -1281,6 +1289,32 @@ def rewrite_rul(template, out, sizes, rules, keep_sizes):
     with open(out, "wb") as f:
         f.write((L["nl"].join(lines) + L["nl"]).encode("latin-1", errors="replace"))
     return fmt
+
+
+def write_rul_like(template, out, sizes, sample, rules):
+    """A NEW rule table (rules {rid: {size: (dx, dy)}} in FILE units) written exactly the way the
+    customer's RUL `template` is written: its header lines (version, product, units...), its number
+    format, values per line, line ends. Only SIZE LIST / NUMBER OF SIZES / SAMPLE SIZE are set."""
+    L = _rul_layout(template)
+    fmt = L["fmt"]
+    lines = []
+    for l in L["head"]:
+        u = l.strip().upper()
+        if u.startswith("NUMBER OF SIZES"):
+            l = l.split(":", 1)[0] + ": %d" % len(sizes)
+        elif u.startswith("SIZE LIST"):
+            l = l.split(":", 1)[0] + ": " + " ".join(sizes)
+        elif u.startswith("SAMPLE SIZE") or u.startswith("BASE SIZE"):
+            l = l.split(":", 1)[0] + ": " + str(sample)
+        lines.append(l)
+    proto = L["blocks"][0]["head"] if L["blocks"] else "RULE: DELTA 1"
+    m = list(re.finditer(r"[-+]?\d+", proto))
+    for rid in sorted(rules, key=lambda r: (int(r) if re.fullmatch(r"\d+", str(r)) else 10 ** 9, str(r))):
+        lines.append(proto[:m[-1].start()] + rid + proto[m[-1].end():] if m else "RULE: DELTA %s" % rid)
+        lines += _rul_lines([rules[rid].get(sz, (0.0, 0.0)) for sz in sizes], fmt)
+    lines += L["tail"]
+    with open(out, "wb") as f:
+        f.write((L["nl"].join(lines) + L["nl"]).encode("latin-1", errors="replace"))
 
 
 def _dxf_scan(raw):

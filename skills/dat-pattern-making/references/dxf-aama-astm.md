@@ -80,6 +80,12 @@ Hai kiểu giao rập đã nhảy:
 
 Nguồn: ASTM D6673-10 (đã rút năm 2019, các CAD vẫn dùng), tài liệu định dạng DXF-ASTM của Patro, hướng dẫn import của Optitex (RUL cùng tên cùng thư mục, bỏ chọn "Don't build Sizes", đường may có thể vào thành đường nội bộ).
 
+## Đơn vị của file xuất ra
+
+- Khách gửi RUL: file xuất ra dùng **đúng đơn vị và cách ghi RUL của khách** (kể cả khi phải ghi theo định dạng của skill).
+- Không có RUL của khách: mặc định **ENGLISH (inch, 5 chữ số thập phân, sai số < 0,001 mm)**. `UNITS: METRIC` không chắc chắn giữa các CAD (ASTM dùng mm, một số hệ CAD hiểu là cm), lẫn đơn vị làm các size nhảy xa gấp 10 lần. `--out-units mm` để ghi mm.
+- Sau khi import, so bảng quy tắc của CAD với mục "Đối chiếu sau khi import vào CAD" trong báo cáo.
+
 ## Đơn vị
 
 Thứ tự engine xác định đơn vị:
