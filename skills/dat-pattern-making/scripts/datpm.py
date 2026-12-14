@@ -46,6 +46,8 @@ import spec as specmod  # noqa: E402
 from model import fmt, norm_unit, show, show_spec, to_mm  # noqa: E402
 
 STATE = "datpm_state.json"
+VERIFY_MM = 0.15    # a written point may differ this much from the report: rule values kept as the
+                    # customer's when within 0.1 mm (dxfio.write_like keep_mm) + the file's rounding
 REPORT = "BAO_CAO_KIEM_TRA"
 ST_VI = {"OK": "ĐẠT", "WARN": "Trong dung sai", "FAIL": "LỆCH", "ERR": "Không đo được", "INFO": "-"}
 LV_VI = {"FAIL": "LỖI", "WARN": "Cảnh báo", "INFO": "Ghi chú", "FIXED": "Đã làm"}
@@ -56,6 +58,10 @@ def safe(s):
 
 
 # ---------------------------------------------------------------- the working folder
+class GradingLost(ValueError):
+    """Writing would throw the grading away: refused."""
+
+
 class Work:
     """The one output folder of a job and its one working pattern."""
 
@@ -117,14 +123,27 @@ class Work:
         the same DXF (geometry, layers, texts untouched; only rule labels and piece names change) and
         the same RUL (header, rule numbers, number format), only the changed rule values rewritten.
         So the CAD system that wrote the customer's file reads ours the same way. Otherwise: base size
-        with a rule on every point + an ASTM .rul. Returns issue rows; self.last_write tells which."""
+        with a rule on EVERY point (outline, notches, internal lines, drills, sew lines) + an ASTM .rul.
+
+        Two guards, never skipped:
+        - grading is never thrown away: a graded pattern is never written as one size, or with every
+          size equal to the base (GradingLost is raised, nothing is written);
+        - the written file is read back the way the CAD builds the sizes and compared point by point
+          with what the report shows (every size, every point). Customer format not exact -> the ASTM
+          format is written instead; still not exact -> a FAIL row (the pattern is NOT READY).
+        Returns issue rows; self.last_write tells how it was written and verified."""
+        why = grade.grading_lost(ps, self.state.get("sizes") or self.state.get("source_sizes"))
+        if why:
+            raise GradingLost(why)
         name = self.stem() + "_DATPM.dxf"
         path = os.path.join(self.dir, name)
         tpl, trul = ps.meta.get("file"), ps.meta.get("rul")
         self.last_write = None
+        rows = []
+        lmp = os.path.abspath(layer_map) if layer_map else (self.state.get("read") or {}).get("layer_map")
         if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1:
             tmp = os.path.join(self.dir, ".datpm_tmp.dxf")
-            lmp = os.path.abspath(layer_map) if layer_map else (self.state.get("read") or {}).get("layer_map")
+            tmp_rul = os.path.splitext(tmp)[0] + ".rul"
             lm = None
             if lmp and os.path.exists(lmp):
                 with open(lmp, encoding="utf-8") as f:
@@ -135,32 +154,63 @@ class Work:
                 print("  ! không ghi được theo định dạng file của khách (%s): ghi theo định dạng ASTM của skill" % e)
                 res = None
             if res:
+                rd = {"units": ps.source_unit, "encoding": getattr(ps, "encoding", None), "layer_map": lmp}
+                worst, probs = self.verify(ps, tmp, rd)
+                if probs:
+                    print("  ! file theo định dạng của khách không dựng lại đúng từng điểm (lệch tới %.2f mm): "
+                          "ghi theo định dạng ASTM, quy tắc trên mọi điểm" % worst)
+                    for m in probs[:5]:
+                        print("    - " + m)
+                    res = None
+            if res:
                 rul_t, notes, summ = res
                 os.replace(tmp, path)
                 os.replace(rul_t, os.path.splitext(path)[0] + ".rul")
-                self.last_write = {"mode": "customer", "notes": notes, "summary": summ}
+                self.last_write = {"mode": "customer", "notes": notes, "summary": summ, "worst": worst, "problems": []}
                 self.state["pattern"] = name
-                old = self.state.get("read") or {}
-                self.state["read"] = {"units": ps.source_unit, "encoding": getattr(ps, "encoding", None), "layer_map": lmp or old.get("layer_map")}
+                self.state["read"] = rd
+                self.state["sizes"] = list(ps.sizes)
                 self.log(action, detail + " → `%s` + `%s` (định dạng file của khách, chỉ đổi số trong RUL: %d quy tắc đổi giá trị, "
-                         "%d quy tắc tách, %d quy tắc thêm)" % (name, os.path.splitext(name)[0] + ".rul", len(summ["changed"]),
-                                                                 len(summ["split"]), len(summ["added"])))
+                         "%d quy tắc tách, %d quy tắc thêm; đọc lại khớp từng điểm mọi size, lệch lớn nhất %.3f mm)" % (
+                             name, os.path.splitext(name)[0] + ".rul", len(summ["changed"]), len(summ["split"]), len(summ["added"]), worst))
                 return [{"level": "WARN", "piece": "DXF", "size": "", "msg": n} for n in notes]
-            for f in (tmp, os.path.splitext(tmp)[0] + ".rul"):
+            for f in (tmp, tmp_rul):
                 if os.path.exists(f):
                     os.remove(f)
         ou = "in" if ps.source_unit == "in" else "mm"
-        self.state["read"] = {}
-        self.last_write = {"mode": "astm"}
         rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size)
         if not rul:   # one size only: no rule table, remove an old one
             old = os.path.splitext(path)[0] + ".rul"
             if os.path.exists(old):
                 os.remove(old)
+        self.state["read"] = {}
         self.state["pattern"] = name
-        self.log(action, detail + " → `%s`%s" % (name, " + `%s`" % os.path.basename(rul) if rul else ""))
-        return [{"level": "FAIL" if ("cannot" in m or "not written" in m) else "WARN", "piece": m.split(":")[0], "size": "",
-                 "msg": "DXF output: " + m.split(":", 1)[1].strip()} for m in fails]
+        self.state["sizes"] = list(ps.sizes)
+        worst, probs = self.verify(ps, path, {})
+        self.last_write = {"mode": "astm", "worst": worst, "problems": probs}
+        self.log(action, detail + " → `%s`%s (%s)" % (
+            name, " + `%s`" % os.path.basename(rul) if rul else "",
+            "đọc lại khớp từng điểm mọi size, lệch lớn nhất %.3f mm" % worst if not probs else
+            "**ĐỌC LẠI KHÔNG KHỚP: %d chỗ, lệch tới %.2f mm**" % (len(probs), worst)))
+        rows += [{"level": "FAIL" if ("cannot" in m or "not written" in m or "without rules" in m) else "WARN", "piece": m.split(":")[0],
+                  "size": "", "msg": "DXF output: " + m.split(":", 1)[1].strip()} for m in fails]
+        rows += [{"level": "FAIL", "piece": m.split(" size ")[0] if " size " in m else "DXF", "size": "",
+                  "msg": "File xuất ra đọc lại không đúng như báo cáo: " + m} for m in probs]
+        return rows
+
+    def verify(self, ps, path, rd):
+        """Read the written file back as the CAD does and compare it with ps, point by point."""
+        lm = None
+        if rd.get("layer_map") and os.path.exists(rd["layer_map"]):
+            with open(rd["layer_map"], encoding="utf-8") as f:
+                lm = json.load(f)
+        try:
+            back = dxfio.read_graded(path, layer_map=lm, units=rd.get("units"), encoding=rd.get("encoding"))
+        except (OSError, ValueError, KeyError, IndexError) as e:
+            return float("inf"), ["the written file cannot be read back: %s" % e]
+        if len(ps.sizes) <= 1:
+            back.sizes = [str(s) for s in back.sizes]
+        return grade.verify_roundtrip(ps, back, tol=VERIFY_MM)
 
     def sub(self, name):
         d = os.path.join(self.dir, name)
@@ -188,6 +238,8 @@ def load_pattern(work, a):
         if p.name in inv:
             p.extra["original_name"] = inv[p.name]
     ps.meta["file"] = path
+    if src and not work.state.get("source_sizes"):
+        work.state["source_sizes"] = list(ps.sizes)
     print("Rập đang dùng: %s%s" % (path, " (rập làm việc)" if not src else " (rập gốc)"))
     if ps.meta.get("rul"):
         print("  size gốc + bảng nhảy %s: các size %s" % (os.path.basename(ps.meta["rul"]), ", ".join(ps.sizes)))
@@ -635,8 +687,14 @@ def cmd_grade(a):
                      "phải tách và tên chi tiết khi đổi tên); RUL giữ nguyên tiêu đề, số hiệu quy tắc, cách ghi số. CAD đọc được file "
                      "của khách thì đọc được file này."]
     elif lw.get("mode") == "astm":
-        rul_body += ["", "Rập không có file RUL của khách đi kèm: ghi theo định dạng ASTM D6673 (size gốc + quy tắc ở mọi điểm + `.rul`). "
-                     "Khi import vào CAD nhớ chọn cả file `.rul`, nếu CAD chỉ hiện size gốc thì CAD chưa đọc file `.rul`."]
+        rul_body += ["", "Ghi theo định dạng ASTM D6673: size gốc + quy tắc nhảy ở **mọi điểm** (đường cắt, bấm, đường nội bộ, "
+                     "lỗ khoan, đường may) + `.rul`. Khi import vào CAD nhớ để file `.rul` cùng tên cùng thư mục; nếu CAD chỉ hiện "
+                     "size gốc thì CAD chưa đọc file `.rul`."]
+    if lw:
+        rul_body += ["", ("**Đã đọc lại file vừa xuất** (như CAD dựng các size từ DXF + RUL) và so từng điểm của mọi size với hình "
+                          "trong báo cáo: khớp, lệch lớn nhất %.3f mm." % lw.get("worst", 0.0)) if not lw.get("problems") else
+                     ("**FILE XUẤT RA KHÔNG KHỚP BÁO CÁO** ở %d chỗ (lệch tới %.2f mm): KHÔNG dùng file này cho sản xuất, "
+                      "xem các dòng LỖI 'File xuất ra đọc lại không đúng'." % (len(lw["problems"]), lw.get("worst", 0.0)))]
     body = rul_body + ([""] if rul_body else []) + ["Mỗi size được nhảy từ size liền trước, theo hướng ra ngoài từ size gốc. Đường cong giữa hai điểm góc được giữ nguyên dáng "
             "(xoay và co giãn theo dây cung), góc ở mỗi điểm góc giữ như size gốc, điểm trên đường gập chỉ trượt dọc đường gập.", ""]
     body += [report.md_table(["Size", "Chi tiết", "Vòng lặp", "Góc đổi nhiều nhất (độ)", "Chưa đạt"],

@@ -290,6 +290,14 @@ def svg_overlay(path, pieces, frame="grain", labels=None, points=None, title="",
         for n in p.notches:
             q = p.to_frame(n["pt"], f2)
             out.append('<circle cx="%.2f" cy="%.2f" r="1.2" fill="%s"/>' % (X(q), Y(q), col))
+        # internal lines and drill holes too: the picture must show everything the CAD will show
+        for line in p.internal:
+            q2 = [p.to_frame(q, f2) for q in line]
+            out.append('<polyline points="%s" fill="none" stroke="%s" stroke-width="0.35"/>' % (
+                " ".join("%.2f,%.2f" % (X(q), Y(q)) for q in q2), col))
+        for dq in p.drills:
+            q = p.to_frame(dq, f2)
+            out.append('<circle cx="%.2f" cy="%.2f" r="1.0" fill="none" stroke="%s" stroke-width="0.35"/>' % (X(q), Y(q), col))
         if p.grain:
             a, b = p.to_frame(p.grain[0], f2), p.to_frame(p.grain[1], f2)
             out.append('<line x1="%.2f" y1="%.2f" x2="%.2f" y2="%.2f" stroke="%s" stroke-width="0.3"/>' % (X(a), Y(a), X(b), Y(b), col))

@@ -118,11 +118,13 @@ p, q ≈ 0,5–0,6 (phần ra sườn). Đặt trong `vars`, chỉnh cho khớp 
 4. **Giữ dáng.** Góc tại mỗi điểm góc giữ như size gốc; phần dời của mỗi chi tiết gần với một phép co giãn đều (affine); bước nhảy giữa các size đều nhau (size sau nối tiếp bước của size trước); dời càng ít càng tốt.
 5. **Giải** bằng bình phương tối thiểu (Levenberg–Marquardt), các chi tiết may với nhau giải cùng nhau. Nhảy từ size gốc ra hai phía, từng size một.
 6. **Đường cong** giữa hai điểm điều khiển đi theo phép đồng dạng của dây cung: dáng cong của size gốc giữ nguyên, chỉ co giãn và xoay. Bấm, đường may, đường trong, lỗ khoan, canh sợi đi theo.
-7. **Kiểm tra sau khi nhảy.** Đo lại rập đã ghi (đọc lại DXF + RUL), đi đường may, so dáng với size gốc.
+7. **Ghi và đọc lại.** Quy tắc ở mọi điểm (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may). File vừa ghi được đọc lại như CAD dựng các size và so từng điểm với rập đã tính; không khớp là LỖI.
+8. **Kiểm tra sau khi nhảy.** Đo lại rập đã ghi (đọc lại DXF + RUL), đi đường may, so dáng với size gốc.
+9. **Không bao giờ bỏ nhảy size.** Rập có nhiều size thì rập xuất ra phải đủ các size đó; ghi ra chỉ còn size gốc hoặc mọi size bằng size gốc bị từ chối (`GradingLost`). Nhảy sai dáng thì sửa bằng `grade`, không bằng cách xoá nhảy size.
 
 ## 8b. Khách gửi size gốc + RUL
 
-Mặc định `grade` giữ RUL của khách: size đạt thông số giữ nguyên từng con số; size lệch thì chỉnh ít quy tắc nhất cho tới khi mọi POM và đường may đạt. Khi nhiều cách chỉnh cùng đạt, chọn cách làm bước nhảy giống các size khác của khách (size đầu tiên ra khỏi size gốc so với size đối xứng bên kia; các size sau giữ phần chỉnh của size trước, vì quy tắc sai thường sai liên tục). Phần chỉnh dưới 0,1 mm giữ số của khách. File xuất ra là file của khách (DXF giữ nguyên, RUL giữ định dạng), CAD đọc file khách thì đọc được file này. `--regrade` bỏ RUL và nhảy lại theo mục 8.
+Mặc định `grade` giữ RUL của khách: size đạt thông số giữ nguyên từng con số; size lệch thì chỉnh ít quy tắc nhất cho tới khi mọi POM và đường may đạt. Khi nhiều cách chỉnh cùng đạt, chọn cách làm bước nhảy giống các size khác của khách (size đầu tiên ra khỏi size gốc so với size đối xứng bên kia; các size sau giữ phần chỉnh của size trước, vì quy tắc sai thường sai liên tục). Phần chỉnh dưới 0,1 mm giữ số của khách. Đường nội bộ, lỗ khoan, đường may có quy tắc riêng (vị trí túi, ly, nút) giữ đúng quy tắc của khách; chỉ điểm đứng trên điểm đường cắt đã chỉnh mới đi theo. File xuất ra là file của khách (DXF giữ nguyên, RUL giữ định dạng), CAD đọc file khách thì đọc được file này. `--regrade` bỏ RUL và nhảy lại theo mục 8.
 
 Đọc bảng **Quy tắc đã chỉnh**: một quy tắc dời vài mm ở mọi size lớn (hoặc nhỏ) là quy tắc khách nhập sai. Nhiều quy tắc dời dưới 0,5 mm quanh một đường cong (nách, đầu tay) là để đường may khớp: RUL của khách chỉ có quy tắc ở điểm góc nên đường cong nội suy dài/ngắn hơn một chút.
 

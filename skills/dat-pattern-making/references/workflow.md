@@ -65,7 +65,9 @@ Chỉ chạy khi người dùng đồng ý. Lệnh:
 - dừng nếu kiểm tra trước khi nhảy còn LỖI (`--force` chỉ khi người dùng nói rõ);
 - có RUL của khách: **giữ bước nhảy RUL**, size nào lệch thông số mới chỉnh, chỉnh ít quy tắc nhất; bảng "Quy tắc đã chỉnh" chỉ ra quy tắc nào của khách sai (`--regrade` để nhảy lại hoàn toàn theo thông số);
 - không có RUL: nhảy mọi size của bảng thông số từ size gốc (hoặc `--grade-sizes S,L,XL`), giữ dáng size gốc;
-- ghi rập làm việc `<tên>_DATPM.dxf` + `.rul` (ghi đè nếu đã có; có RUL khách thì chính là file của khách, chỉ đổi số trong RUL), đọc lại chính file đó để đo mọi size;
+- ghi rập làm việc `<tên>_DATPM.dxf` + `.rul` (ghi đè nếu đã có; có RUL khách thì chính là file của khách, chỉ đổi số trong RUL), quy tắc ở mọi điểm (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may);
+- **đọc lại chính file đó như CAD dựng các size, so từng điểm mọi size** với rập đã tính (nhật ký ghi "đọc lại khớp từng điểm mọi size, lệch lớn nhất … mm"; không khớp là LỖI), rồi đo mọi size;
+- từ chối ghi rập mất nhảy size (chỉ còn size gốc, hoặc mọi size bằng size gốc): `GradingLost`;
 - ghi báo cáo có các mục: kiểm tra trước khi nhảy, bảng size × chi tiết (số vòng lặp, góc đổi nhiều nhất, POM chưa đạt), kiểm tra dáng, so sánh thông số.
 
 Chạy lại `grade` sau khi đổi map hoặc bảng thông số: nhảy lại từ size gốc của rập làm việc, vẫn một file.
@@ -90,7 +92,8 @@ python scripts/datpm.py rename rap.dxf [--name-map ten.json]
 
 - Rập: `out/<tên>_DATPM.dxf` + `out/<tên>_DATPM.rul`, để chung thư mục khi import vào CAD. Mỗi rập là một chi tiết, các size lồng nhau.
 - Báo cáo: `out/BAO_CAO_KIEM_TRA.xlsx`, sheet `So sanh thong so` (khách / rập / lệch theo từng size, inch phân số nếu bảng thông số là inch).
-- Nhật ký: `out/NHAT_KY.md`.
+- Nhật ký: `out/NHAT_KY.md`. Lần ghi cuối phải có "đọc lại khớp từng điểm mọi size".
+- Mở trong CAD thấy khác hình báo cáo (đường nội bộ toả ra, góc kéo dài, chỉ có size gốc): xem `troubleshooting.md`. Không tự sửa file, không xoá nhảy size.
 - Checklist: `production-checklist.md`.
 
 Mã thoát: 0 = đạt, 1 = chưa đạt, 2 = lỗi đầu vào (file, đơn vị, map).

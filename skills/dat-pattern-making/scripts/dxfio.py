@@ -421,7 +421,7 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
             if not line:
                 continue
             if line.startswith("#"):
-                grade_texts.append((t["pt"], line[1:].strip().split()[0] if line[1:].strip() else ""))
+                grade_texts.append((t["pt"], line[1:].strip().split()[0] if line[1:].strip() else "", t.get("code")))
                 continue
             k, v = parse_kv(line)
             if k:
@@ -486,15 +486,6 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
             if geom.angle_at(p.boundary, k) < 165:
                 p.turn.add(k)
         p.extra["turn_points"] = "estimated from angles (no layer 2 points)"
-    # grade points
-    for pt, rid in grade_texts:
-        if not rid:
-            continue
-        k, d = nearest_vertex(pt)
-        if d <= tol * 5:
-            p.grade[k] = rid
-        else:
-            p.extra.setdefault("unattached_grade_texts", []).append([rid, round(pt[0], 3), round(pt[1], 3)])
     # notches
     for code, ntype in NOTCH_TYPES.items():
         for it in by.get(code, []):
@@ -510,9 +501,6 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
                     p.notches.append({"pt": on, "type": ntype})
     for n in p.notches:
         n["rule"] = None
-        for pt, rid in grade_texts:
-            if geom.dist(pt, n["pt"]) <= tol and rid:
-                n["rule"] = rid
     p.recompute_notch_params()
     for n in p.notches:
         if n["off"] > tol * 10:
@@ -540,7 +528,62 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
     for it in by.get(L_DRILL, []):
         if it["type"] in ("POINT", "CIRCLE"):
             p.drills.append(it["pt"])
+    attach_grade_texts(p, grade_texts, tol)
     return p, info, raw_texts
+
+
+def _label_kind(code):
+    if code in (L_BOUNDARY, L_TURN, L_CURVE):
+        return "v"
+    if code in NOTCH_TYPES:
+        return "n"
+    return {L_INTERNAL: "i", L_DRILL: "d", L_SEW: "s"}.get(code)
+
+
+def attach_grade_texts(p, grade_texts, tol):
+    """Give each grade rule label '# n' to the point it stands on, the way the CAD system reads it.
+
+    ASTM D6673 puts the label at the graded point, on the layer of that point (cut line, notch,
+    internal line, drill hole, sew line). The label goes to the nearest point of its own layer;
+    a label on another layer (0, text) goes to the nearest point of any kind. Every point of the
+    same kind at the same place gets it (an internal line made of LINEs has its ends twice)."""
+    near = max(tol * 5, 1e-6)
+    same = max(tol, 1e-6)
+    cands = {"v": [(("v", k), q) for k, q in enumerate(p.boundary)],
+                 "n": [(("n", j), n["pt"]) for j, n in enumerate(p.notches)],
+                 "i": [(("x", key), q) for key, q in p.xpoints() if key[0] == "i"],
+                 "d": [(("x", key), q) for key, q in p.xpoints() if key[0] == "d"],
+                 "s": [(("x", key), q) for key, q in p.xpoints() if key[0] == "s"]}
+    for pt, rid, code in grade_texts:
+        if not rid:
+            continue
+        kind = _label_kind(code)
+        best = None
+        for kd in [kind] + [k for k in ("v", "n", "i", "d", "s") if k != kind] if kind else ("v", "n", "i", "d", "s"):
+            for ref, q in cands[kd]:
+                d = geom.dist(pt, q)
+                if d <= near and (best is None or d < best[0]):
+                    best = (d, ref, q, kd)
+            if best and kd == kind:
+                break           # a point of the label's own layer wins
+        if best is None:
+            p.extra.setdefault("unattached_grade_texts", []).append([rid, round(pt[0], 3), round(pt[1], 3)])
+            continue
+        d0, _, q0, kd = best
+        for ref, q in cands[kd]:
+            if geom.dist(q, q0) <= same:
+                if ref[0] == "v":
+                    if ref[1] not in p.grade or geom.dist(pt, q) < d0 + 1e-9:
+                        p.grade[ref[1]] = rid
+                elif ref[0] == "n":
+                    p.notches[ref[1]]["rule"] = rid
+                else:
+                    p.xgrade[ref[1]] = rid
+        # a label on the cut line also grades a notch standing exactly on that point (old behaviour)
+        if kd == "v":
+            for n in p.notches:
+                if not n.get("rule") and geom.dist(n["pt"], q0) <= same:
+                    n["rule"] = rid
 
 
 def detect_units(header, style_info, pieces, forced=None):
@@ -919,7 +962,10 @@ class DxfWriter:
                 body += self.text("1", p.boundary[k], "# %s" % rid, 1.0)
             for n in p.notches:
                 if n.get("rule"):
-                    body += self.text("4", n["pt"], "# %s" % n["rule"], 1.0)
+                    code = {v: k for k, v in NOTCH_TYPES.items()}.get(n.get("type", "slit"), 4)
+                    body += self.text(str(code), n["pt"], "# %s" % n["rule"], 1.0)
+            for key, rid in sorted(p.xgrade.items()):
+                body += self.text({"i": "8", "d": "13", "s": "14"}[key[0]], p.xget(key), "# %s" % rid, 1.0)
         self.blocks.append((name, body))
         return name
 
@@ -1030,6 +1076,7 @@ def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
             continue
         q = b.transformed(lambda t: t)
         q.grade = {}
+        q.xgrade = {}
         q.notches = [dict(n) for n in b.notches]
         for n in q.notches:
             n.pop("rule", None)
@@ -1050,16 +1097,48 @@ def write_graded(ps, path, unit="mm", base=None, style=None, encoding=None):
                     p = ps.get(name, s)
                     rules[str(rid)][s] = ((p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
                                           if p is not None else (0.0, 0.0))
+            same_delta = lambda r, vals: all(math.hypot(rules[r][s][0] - vals[s][0], rules[r][s][1] - vals[s][1]) <= 0.005 for s in sizes)
+            placed = {}             # place -> rules already standing there (outline vertices first)
+            for k, pt in enumerate(b.boundary):
+                placed.setdefault((round(pt[0], 2), round(pt[1], 2)), []).append((pt, q.grade[k]))
+
+            def own_rule(pt, vals):
+                """Points standing at one place that move the same way get the SAME rule number: two
+                labels at one place with different numbers is what makes a CAD system hang the wrong
+                rule on a point (stretched corners, internal lines fanning out)."""
+                nonlocal rid
+                at = placed.setdefault((round(pt[0], 2), round(pt[1], 2)), [])
+                for p0, r in at:
+                    if geom.dist(p0, pt) <= 0.01 and same_delta(r, vals):
+                        return r
+                rid += 1
+                rules[str(rid)] = vals
+                at.append((pt, str(rid)))
+                return str(rid)
             # notches: own rule when every size has the same notches, else the CAD keeps them on the line
             if all(ps.get(name, s) is None or len(ps.get(name, s).notches) == len(b.notches) for s in sizes):
                 for j, n in enumerate(q.notches):
-                    rid += 1
-                    n["rule"] = str(rid)
-                    rules[str(rid)] = {}
+                    vals = {}
                     for s in sizes:
                         p = ps.get(name, s)
                         pt = p.notches[j]["pt"] if p is not None else b.notches[j]["pt"]
-                        rules[str(rid)][s] = (pt[0] - b.notches[j]["pt"][0], pt[1] - b.notches[j]["pt"][1])
+                        vals[s] = (pt[0] - b.notches[j]["pt"][0], pt[1] - b.notches[j]["pt"][1])
+                    n["rule"] = own_rule(n["pt"], vals)
+            # internal lines, drill holes, sew lines: a rule on EVERY point, so the CAD system moves them
+            # exactly as the report shows (without one, each CAD guesses, and lines fan out)
+            q.xgrade = {}
+            shape = lambda p: [len(l) for l in p.internal] + [-1] + [len(p.drills)] + [-1] + [len(l) for l in p.sew]
+            if all(ps.get(name, s) is None or shape(ps.get(name, s)) == shape(b) for s in sizes):
+                for key, pt in b.xpoints():
+                    vals = {}
+                    for s in sizes:
+                        p = ps.get(name, s)
+                        pt2 = p.xget(key) if p is not None else pt
+                        vals[s] = (pt2[0] - pt[0], pt2[1] - pt[1])
+                    q.xgrade[key] = own_rule(pt, vals)
+            else:
+                fails.append("%s: the internal lines / drill holes / sew lines do not have the same points in every "
+                             "size; they were written without rules (the CAD system will move them its own way)" % name)
         out.pieces.append(q)
     write_pattern(out, path, unit=unit, sizes=[base], with_grade=True, style=style, encoding=encoding)
     rul = os.path.splitext(path)[0] + ".rul"
@@ -1223,7 +1302,8 @@ def _dxf_scan(raw):
                 endblk[block] = i
                 block = None
             elif vs not in ("SECTION", "ENDSEC", "EOF"):
-                cur = {"type": vs, "start": i, "block": block, "section": section, "x": None, "y": None, "text": [], "name": None}
+                cur = {"type": vs, "start": i, "block": block, "section": section, "x": None, "y": None, "text": [], "name": None,
+                       "layer": None}
         elif c == "2" and prev == ("0", "SECTION"):
             section = v.strip()
         elif cur is not None:
@@ -1234,6 +1314,8 @@ def _dxf_scan(raw):
             elif c == "2" and cur["type"] == "INSERT":
                 cur["name"] = v.strip()
                 cur["name_line"] = 2 * i + 1
+            elif c == "8" and cur["layer"] is None:
+                cur["layer"] = v.strip()
             elif c == "10" and cur["x"] is None:
                 cur["x"] = float(v)
             elif c == "20" and cur["y"] is None:
@@ -1247,11 +1329,14 @@ def _dxf_scan(raw):
     return lines, ents, endblk
 
 
-def patch_dxf(template, out, relabel, add, rename, encoding=None):
+def patch_dxf(template, out, relabel, add, rename, encoding=None, layer_map=None):
     """Copy the customer's DXF to `out`, changing only text: grade rule labels '# n' (relabel:
-    [(block, (x, y) file units, old rid, new rid)]), new rule labels cloned from an existing one
-    (add: [(block, (x, y), rid)]) and piece names (rename: {block: new name}). Geometry is never
+    [(block, (x, y) file units, old rid, new rid, kind)]), new rule labels cloned from an existing one
+    (add: [(block, (x, y), rid, kind)]) and piece names (rename: {block: new name}). kind is the kind
+    of point the label is for ("v" cut line, "n" notch, "i" internal, "d" drill, "s" sew): a label of
+    that layer is preferred, so a label never lands on another kind of point. Geometry is never
     touched. Returns notes for what could not be done."""
+    kind_of = lambda e: _label_kind(classify_layer(e.get("layer") or "0", layer_map))
     raw = open(template, "rb").read().decode("latin-1")
     lines, ents, endblk = _dxf_scan(raw)
     notes = []
@@ -1259,8 +1344,11 @@ def patch_dxf(template, out, relabel, add, rename, encoding=None):
     rid_of = lambda e, L: (lines[L].strip()[1:].strip().split() or [""])[0] if lines[L].strip().startswith("#") else None
     labels = [(e, L) for e in ents if e["type"] == "TEXT" for L in e["text"][:1] if rid_of(e, L) is not None]
     used = set()
-    for block, (x, y), old, new in relabel:
+    for block, (x, y), old, new, kind in relabel:
         cands = [(e, L) for e, L in labels if e["block"] == block and rid_of(e, L) == old and L not in used and e["x"] is not None]
+        own = [c for c in cands if kind_of(c[0]) == kind]
+        if own and min(math.hypot(e["x"] - x, e["y"] - y) for e, L in own) <= min(math.hypot(e["x"] - x, e["y"] - y) for e, L in cands) + 1e-3:
+            cands = own
         if not cands:
             notes.append("rule label # %s of block %s not found: rule %s not split" % (old, block, old))
             continue
@@ -1269,12 +1357,17 @@ def patch_dxf(template, out, relabel, add, rename, encoding=None):
         end = lines[L][len(lines[L].rstrip("\r\n")):]
         lines[L] = re.sub(r"(#\s*)\S+", lambda m: m.group(1) + new, lines[L].rstrip("\r\n"), count=1) + end
     inserts = {}
-    for block, (x, y), rid in add:
+    for block, (x, y), rid, kind in add:
         src = [(e, L) for e, L in labels if e["block"] == block] or labels
         if not src:
             notes.append("no grade rule label in the file to copy: rule %s not added" % rid)
             continue
-        e, L = src[0]
+        e, L = next(((e2, L2) for e2, L2 in src if kind_of(e2) == kind), src[0])
+        layer = None
+        if kind_of(e) != kind:
+            # no label of that layer to copy: put the copy on the layer of that kind of point
+            layer = next((e2["layer"] for e2 in ents if e2["block"] == block and e2.get("layer") and
+                          _label_kind(classify_layer(e2["layer"], layer_map)) == kind), None)
         nl = lines[0][len(lines[0].rstrip("\r\n")):] or "\n"
         body = []
         for i in range(e["start"], e["end"]):
@@ -1288,6 +1381,8 @@ def patch_dxf(template, out, relabel, add, rename, encoding=None):
                 v = re.sub(r"(#\s*)\S+", lambda m: m.group(1) + rid, v.rstrip("\r\n"), count=1) + nl
             elif cs == "5":         # handle: let the CAD give a new one
                 continue
+            elif cs == "8" and layer:
+                v = layer + nl
             body += [c, v]
         at = e["end"] if e["block"] == block else endblk.get(block)
         if at is None:
@@ -1346,7 +1441,8 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
         if b is None or b.block is None:
             return None
         per = {s: ps.get(name, s) for s in sizes}
-        if any(p is not None and (len(p.boundary) != len(b.boundary) or len(p.notches) != len(b.notches)) for p in per.values()):
+        if any(p is not None and (len(p.boundary) != len(b.boundary) or len(p.notches) != len(b.notches) or
+                                  [k for k, _ in p.xpoints()] != [k for k, _ in b.xpoints()]) for p in per.values()):
             return None
         d = lambda q0, q1: ((q1[0] - q0[0]) / k, (q1[1] - q0[1]) / k)
         vd = {i: {s: (d(b.boundary[i], p.boundary[i]) if p is not None else (0.0, 0.0)) for s, p in per.items()} for i in range(len(b.boundary))}
@@ -1354,7 +1450,7 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
 
         def keep_old(rid, vals):
             ov = old.get(rid) or {}
-            return {s: (ov[s] if s in ov and abs(ov[s][0] - v[0]) <= snap and abs(ov[s][1] - v[1]) <= snap else v) for s, v in vals.items()}
+            return {s: (ov[s] if s in ov and math.hypot(ov[s][0] - v[0], ov[s][1] - v[1]) <= snap else v) for s, v in vals.items()}
         for i, rid in b.grade.items():
             vd[i] = keep_old(rid, vd[i])
             want.setdefault(rid, []).append((("v", name, i, b.block, b.boundary[i]), vd[i]))
@@ -1362,6 +1458,9 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
             if nn.get("rule"):
                 nd = keep_old(nn["rule"], {s: (d(nn["pt"], p.notches[j]["pt"]) if p is not None else (0.0, 0.0)) for s, p in per.items()})
                 want.setdefault(nn["rule"], []).append((("n", name, j, b.block, nn["pt"]), nd))
+        for key, rid in b.xgrade.items():
+            xv = keep_old(rid, {s: (d(b.xget(key), p.xget(key)) if p is not None else (0.0, 0.0)) for s, p in per.items()})
+            want.setdefault(rid, []).append(((key[0], name, key, b.block, b.xget(key)), xv))
         # points without a rule: the CAD moves them in proportion between their ruled neighbours
         if any(any(abs(v[0]) > tol or abs(v[1]) > tol for v in vd[i].values()) for i in vd):
             free = [i for i in range(len(b.boundary)) if i not in b.grade]
@@ -1369,7 +1468,7 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
                 miss = []
                 for s in sizes:
                     ip = _g.interpolate_deltas(b.boundary, {i: vd[i][s] for i in b.grade}) if b.grade else [(0.0, 0.0)] * len(b.boundary)
-                    miss += [i for i in free if abs(ip[i][0] - vd[i][s][0]) > snap or abs(ip[i][1] - vd[i][s][1]) > snap]
+                    miss += [i for i in free if math.hypot(ip[i][0] - vd[i][s][0], ip[i][1] - vd[i][s][1]) > snap]
                 for i in sorted(set(miss)):
                     adds.append((name, i, b.block, b.boundary[i], vd[i]))
         owners.append(name)
@@ -1398,7 +1497,7 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
             rules[r] = g[0]
             if g is not keep:
                 for kind, name, i, block, pt in g[1]:
-                    relabel.append((block, (pt[0] / k, pt[1] / k), rid, r))
+                    relabel.append((block, (pt[0] / k, pt[1] / k), rid, r, kind))
                 summary["split"].append((rid, r, [(u[1], u[0], u[2]) for u in g[1]]))
         if orig and not same(keep[0], orig):
             summary["changed"].append((rid, [(u[1], u[0], u[2]) for u in keep[1]], orig, keep[0]))
@@ -1406,7 +1505,7 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
     for name, i, block, pt, vals in adds:
         r = new_id()
         rules[r] = vals
-        add.append((block, (pt[0] / k, pt[1] / k), r))
+        add.append((block, (pt[0] / k, pt[1] / k), r, "v"))
         summary["added"].append((r, name, i))
     rename = {}
     tps = read_pattern(template_dxf, layer_map=layer_map, units=file_unit, encoding=getattr(ps, "encoding", None))
@@ -1417,6 +1516,6 @@ def write_like(ps, out_dxf, template_dxf, template_rul, file_unit, base=None, to
             rename[b.block] = name
     rul = os.path.splitext(out_dxf)[0] + ".rul"
     rewrite_rul(template_rul, rul, sizes, rules, keep_sizes)
-    notes = patch_dxf(template_dxf, out_dxf, relabel, add, rename, getattr(ps, "encoding", None))
+    notes = patch_dxf(template_dxf, out_dxf, relabel, add, rename, getattr(ps, "encoding", None), layer_map)
     summary["renamed"] = rename
     return rul, notes, summary

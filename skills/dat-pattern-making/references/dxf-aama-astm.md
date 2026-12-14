@@ -50,7 +50,11 @@ Engine đọc các khoá trên, không phân biệt hoa/thường. Chiều dài 
 
 ## Điểm nhảy size và file RUL
 
-- Trong DXF, điểm nhảy được đánh dấu bằng **TEXT bắt đầu bằng `#`, đặt đúng toạ độ điểm**, ví dụ `# 12`. Theo ASTM, điểm không dời vẫn cần một quy tắc tăng trưởng bằng 0.
+- Trong DXF, điểm nhảy được đánh dấu bằng **TEXT bắt đầu bằng `#`, đặt đúng toạ độ điểm, trên layer của điểm đó**, ví dụ `# 12` (ASTM D6673, mục Grade Rule Identifier Text). Theo ASTM, điểm không dời vẫn cần một quy tắc tăng trưởng bằng 0.
+- Nhãn gắn cho điểm nào: engine đọc như CAD. Nhãn trên layer 1/2/3 → điểm đường cắt gần nhất; layer 4 (và 80–83) → bấm; **layer 8 → điểm đường nội bộ; layer 13 → lỗ khoan; layer 14 → điểm đường may**. Nhãn trên layer khác (0, chữ) → điểm gần nhất của bất kỳ loại nào. Mọi điểm cùng loại trùng chỗ đều nhận nhãn (đường nội bộ vẽ bằng nhiều LINE có đầu mút trùng nhau).
+- Điểm đường nội bộ / lỗ khoan / đường may **có quy tắc riêng** dời đúng theo quy tắc đó. Không có quy tắc: nằm trên điểm đường cắt hoặc bấm thì đi theo điểm đó; còn lại đi theo đường cắt quanh nó (nội suy theo khoảng cách). Mỗi CAD xử lý điểm không có quy tắc một kiểu, nên engine cảnh báo và **khi ghi file luôn đặt quy tắc cho mọi điểm**.
+- Ghi file (định dạng ASTM): quy tắc ở **mọi điểm**: đường cắt, bấm, đường nội bộ, lỗ khoan, đường may, mỗi nhãn trên layer của điểm. Các điểm **trùng chỗ và nhảy như nhau dùng cùng một số quy tắc**: hai nhãn khác số tại một chỗ là nguyên nhân CAD gắn nhầm quy tắc (góc bị kéo dài, đường nội bộ toả ra lung tung).
+- **Đọc lại sau khi ghi**: mỗi lần ghi, file vừa xuất được đọc lại và dựng các size như CAD, rồi so **từng điểm mọi size** với rập đã tính (≤ 0,15 mm). Không khớp → LỖI, rập CHƯA ĐẠT.
 - **File .RUL** là bảng quy tắc dạng ASCII:
 
 ```
@@ -72,7 +76,9 @@ END
 
 Hai kiểu giao rập đã nhảy:
 1. **Graded nest / all sizes:** mọi size, mỗi size một block có `Size:`. Đọc trực tiếp, không cần RUL. Dễ kiểm tra nhất.
-2. **Base + RUL:** size gốc có điểm `# n` + file RUL. Đặt `.rul` cùng tên cạnh `.dxf`: mọi lệnh tự dựng đủ size (hoặc `--rul file.rul`). `grade` ghi rập ra kiểu này; nếu khách gửi kiểu này thì rập xuất ra là chính file của khách (DXF giữ nguyên, RUL giữ tiêu đề, số hiệu và cách ghi số), chỉ đổi số của quy tắc cần chỉnh.
+2. **Base + RUL:** size gốc có điểm `# n` + file RUL. Đặt `.rul` cùng tên cạnh `.dxf`: mọi lệnh tự dựng đủ size (hoặc `--rul file.rul`). `grade` ghi rập ra kiểu này; nếu khách gửi kiểu này thì rập xuất ra là chính file của khách (DXF giữ nguyên, RUL giữ tiêu đề, số hiệu và cách ghi số), chỉ đổi số của quy tắc cần chỉnh. Một quy tắc khách dùng chung cho điểm đường cắt và điểm đường nội bộ mà nay phải dời khác nhau thì được tách (số mới, nhãn đổi đúng layer của điểm).
+
+Nguồn: ASTM D6673-10 (đã rút năm 2019, các CAD vẫn dùng), tài liệu định dạng DXF-ASTM của Patro, hướng dẫn import của Optitex (RUL cùng tên cùng thư mục, bỏ chọn "Don't build Sizes", đường may có thể vào thành đường nội bộ).
 
 ## Đơn vị
 

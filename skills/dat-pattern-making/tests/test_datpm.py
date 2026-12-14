@@ -532,6 +532,126 @@ def test_grade_adds_a_spec_size_missing_from_the_rul_and_rename_keeps_the_format
     assert len(a) == len(b) and [x for x, y in zip(a, b) if x != y] == [x for x in a if b"Piece Name" in x]
 
 
+def _customer_inner(d, err=0.0):
+    """_customer + a pocket mark on FRONT made of two LINEs that share a corner, and a drill hole,
+    each point with its OWN rule on its own layer (8, 13), as Optitex / Gerber write them."""
+    dxf, bad = _customer(d, err=err)
+    rul = os.path.join(d, "cust.rul")
+    ps = dxfio.read_pattern(dxf)
+    info = dxfio.read_rul(rul, "mm")
+    f = ps.get("FRONT", "M")
+    bb = geom.bbox(f.boundary)
+    cx, cy = bb[0] * 0.4 + bb[2] * 0.6, bb[1] * 0.3 + bb[3] * 0.7
+    f.internal = [[(cx, cy), (cx + 60, cy)], [(cx + 60, cy), (cx + 60, cy - 50)]]
+    f.drills = [(cx + 20, cy - 20)]
+    nxt = max(int(r) for r in info["rules"]) + 1
+    g = {"S": -1, "M": 0, "L": 1, "XL": 2}
+    own = {}
+    for nm, (gx, gy) in (("a", (3, 4)), ("b", (6, 4)), ("c", (6, 2)), ("d", (4, 3))):
+        own[nm] = str(nxt)
+        nxt += 1
+    f.xgrade = {"i:0:0": own["a"], "i:0:1": own["b"], "i:1:0": own["b"], "i:1:1": own["c"], "d:0": own["d"]}
+    ps.sizes = ["M"]
+    dxfio.write_pattern(ps, dxf, unit="mm", sizes=["M"], with_grade=True)
+    L = [l for l in open(rul).read().splitlines() if l.strip() != "END"]
+    for nm, (gx, gy) in (("a", (3, 4)), ("b", (6, 4)), ("c", (6, 2)), ("d", (4, 3))):
+        vals = ["%.3f,%.3f" % (gx * g[s], gy * g[s]) for s in info["sizes"]]
+        L += ["RULE: DELTA %s" % own[nm], "  ".join(vals[:2]), "  ".join(vals[2:])]
+    open(rul, "w", newline="\r\n").write("\n".join(L + ["END"]) + "\n")
+    return dxf, bad, own
+
+
+def test_internal_lines_and_drills_move_by_their_own_rules():
+    d = os.path.join(TMP, "inner0")
+    dxf, bad, own = _customer_inner(d)
+    g = dxfio.read_graded(dxf)
+    b = g.get("FRONT", "M")
+    # both ends of the two LINEs at the shared corner carry the label; every point its own rule
+    assert b.xgrade == {"i:0:0": own["a"], "i:0:1": own["b"], "i:1:0": own["b"], "i:1:1": own["c"], "d:0": own["d"]}
+    xl = g.get("FRONT", "XL")
+    assert geom.dist(geom.sub(xl.internal[0][1], b.internal[0][1]), (12, 8)) < 1e-6
+    assert geom.dist(geom.sub(xl.internal[1][0], b.internal[1][0]), (12, 8)) < 1e-6
+    assert geom.dist(geom.sub(xl.drills[0], b.drills[0]), (8, 6)) < 1e-6
+
+
+def test_grade_keeps_the_customer_rules_of_internal_lines_and_verifies_the_file():
+    d = os.path.join(TMP, "inner1")
+    dxf, bad, own = _customer_inner(d, err=5.0)
+    out = os.path.join(d, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]
+    assert datpm.main(["grade", dxf] + args) == 0
+    ra, rb = _rul_blocks(os.path.join(d, "cust.rul")), _rul_blocks(os.path.join(out, "cust_DATPM.rul"))
+    for r in own.values():
+        assert ra[r] == rb[r], (r, ra[r], rb[r])          # placement marks keep the customer's rules
+    assert 4.0 < ra[bad][4] - rb[bad][4] < 5.5            # the wrong outline rule is still the one corrected
+    log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read()
+    assert "đọc lại khớp từng điểm mọi size" in log
+    svg = open(os.path.join(out, "hinh", "chong_size_FRONT.svg"), encoding="utf-8").read()
+    assert svg.count('stroke-width="0.35"') >= 4 * 3     # internal lines and drills of every size drawn
+
+
+def test_regrade_writes_a_rule_on_every_point_and_reads_back_exactly():
+    d = os.path.join(TMP, "inner2")
+    dxf, bad, own = _customer_inner(d)
+    out = os.path.join(d, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out, "--regrade"]
+    datpm.main(["grade", dxf] + args)
+    w = dxfio.read_pattern(os.path.join(out, "cust_DATPM.dxf"))
+    f = w.get("FRONT", "M")
+    keys = [k for k, _ in f.xpoints()]
+    assert keys and all(k in f.xgrade for k in keys)       # internal, drill AND sew points all ruled
+    assert f.xgrade["i:0:1"] == f.xgrade["i:1:0"]           # one place, one rule number
+    for i, n in enumerate(f.notches):
+        assert n.get("rule")
+    want = read_working_for(out)
+    log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read()
+    assert "đọc lại khớp từng điểm mọi size" in log, log
+    assert want.sizes == ["S", "M", "L", "XL"]
+
+
+def read_working_for(out):
+    return dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
+
+
+def test_a_file_that_does_not_rebuild_the_sizes_is_caught():
+    d = os.path.join(TMP, "inner3")
+    dxf, bad, own = _customer_inner(d)
+    g = dxfio.read_graded(dxf)
+    path = os.path.join(d, "w.dxf")
+    rul, fails = dxfio.write_graded(g, path, unit="mm", base="M")
+    worst, probs = grade.verify_roundtrip(g, dxfio.read_graded(path))
+    assert not probs and worst < 0.01, probs
+    # a rule value changed by hand in the RUL: the check finds the point and the size
+    lines = open(rul).read().splitlines()
+    i = next(k for k, l in enumerate(lines) if l.startswith("RULE: DELTA 1")) + 1
+    lines[i] = lines[i].replace(lines[i].split()[0], "9.0,9.0", 1)
+    open(rul, "w").write("\n".join(lines) + "\n")
+    worst, probs = grade.verify_roundtrip(g, dxfio.read_graded(path))
+    assert probs and worst > 5
+
+
+def test_grading_is_never_thrown_away():
+    g = dxfio.read_graded(os.path.join(EX, "tee_graded.dxf"))
+    assert grade.grading_lost(g, g.sizes) is None
+    one = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    assert "would be lost" in grade.grading_lost(one, g.sizes)
+    flat = dxfio.read_graded(os.path.join(EX, "tee_graded.dxf"))
+    base = flat.sample_size or "M"
+    for p in flat.pieces:
+        p.boundary = list(flat.get(p.name, base).boundary)
+    assert "same as the base" in grade.grading_lost(flat, flat.sizes)
+    # the command refuses to write it: nothing is written, exit code 2
+    d = os.path.join(TMP, "lost")
+    os.makedirs(d, exist_ok=True)
+    w = datpm.Work(type("A", (), {"file": os.path.join(EX, "tee_graded.dxf"), "out": d, "new": True})())
+    try:
+        w.save_pattern(flat, "test", "x")
+        assert False, "a pattern with its grading removed was written"
+    except datpm.GradingLost:
+        pass
+    assert not os.path.exists(os.path.join(d, "tee_graded_DATPM.dxf"))
+
+
 if __name__ == "__main__":
     import io
     import contextlib

@@ -25,7 +25,7 @@ import checks
 import geom
 import measure
 import repair
-from grade import idw, nest_checks, interpolate_deltas, delta_at_s, expand_rul
+from grade import idw, nest_checks, interpolate_deltas, delta_at_s, expand_rul, SAME_MM
 from model import PatternSet, to_mm, norm_unit
 
 EPS = 1e-9
@@ -482,8 +482,19 @@ def _rul_piece(bp, cust, order, base):
             vd[k][s] = geom.sub(p.boundary[k], bp.boundary[k])
         for j in nd:
             nd[j][s] = geom.sub(p.notches[j]["pt"], bp.notches[j]["pt"])
+    xd = {key: {} for key in bp.xgrade}
+    for s in order:
+        p = cust.get(bp.name, s)
+        if p is None:
+            continue
+        for key in xd:
+            try:
+                xd[key][s] = geom.sub(p.xget(key), bp.xget(key))
+            except (IndexError, ValueError):
+                pass
     vd = {k: _extend(v, order) for k, v in vd.items()}
     nd = {j: _extend(v, order) for j, v in nd.items()}
+    xd = {key: _extend(v, order) for key, v in xd.items()}
 
     def build(moves, s, ctrl):
         corr = interpolate_deltas(bp.boundary, {k: moves.get(k, (0.0, 0.0)) for k in ctrl}) if moves else None
@@ -501,10 +512,24 @@ def _rul_piece(bp, cust, order, base):
                 rules[n["rule"]] = {s: geom.add(d, delta_at_s(bp.boundary, corr, bp.notches[j]["s"])) if corr else d}
             else:
                 n["rule"] = None
+        # internal lines, drills, sew lines with their own rule keep the customer's rule (a placement
+        # mark is placed by the customer, not by the spec); only a point standing on a corrected
+        # outline point moves with it
+        t.xgrade = {}
+        for key in xd:
+            d = xd[key].get(s, (0.0, 0.0))
+            t.xgrade[key] = "x" + key
+            if corr:
+                q0 = bp.xget(key)
+                on = next((i for i, q in enumerate(bp.boundary) if geom.dist(q, q0) <= SAME_MM), None)
+                if on is not None:
+                    d = geom.add(d, corr[on])
+            rules["x" + key] = {s: d}
         one = PatternSet()
         one.pieces, one.sizes, one.sample_size = [t], [base], base
         q = expand_rul(one, rules, [s], base).pieces[0]
         q.grade = dict(bp.grade)
+        q.xgrade = dict(bp.xgrade)
         for j, n in enumerate(q.notches):
             n["rule"] = bp.notches[j].get("rule")
         q.block, q.extra = bp.block, dict(bp.extra)

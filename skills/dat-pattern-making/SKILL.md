@@ -30,6 +30,21 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 - Thư mục còn có: `BAO_CAO_KIEM_TRA.md` và `.xlsx` (báo cáo của lệnh gần nhất), `NHAT_KY.md` (việc gì làm lúc nào), `hinh/` (hình chồng size, hình đánh số điểm), `datpm_state.json`.
 - File rập gốc của khách **không bao giờ bị sửa**.
 
+## Rập xuất ra phải đúng như hình (bắt buộc, không ngoại lệ)
+
+- **Chỉ `datpm.py` được ghi file rập.** Không tự viết script Python khác để xuất, sửa hay "làm sạch" DXF/RUL, không chép tay số vào RUL, không xoá file `.rul`. Tự viết script là cách nhanh nhất làm hỏng rập (mất nhảy size, điểm nhảy lung tung).
+- **Không bao giờ "sửa" nhảy size bằng cách bỏ nhảy size.** Rập đã có nhiều size thì rập xuất ra phải có **đủ các size đó**, nhảy đúng. Xuất ra chỉ còn size gốc, hoặc mọi size bằng size gốc, là **làm hỏng rập**, không phải sửa. `datpm.py` từ chối ghi những rập như vậy (`GradingLost`): gặp lỗi này thì báo người dùng, không tìm cách lách.
+- Mỗi lần ghi, `datpm.py` **đọc lại file vừa xuất như CAD dựng các size** (DXF + RUL) và so **từng điểm của mọi size** (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may) với hình và số trong báo cáo. Nhật ký ghi "đọc lại khớp từng điểm mọi size, lệch lớn nhất … mm". Không khớp thì báo cáo có dòng LỖI "File xuất ra đọc lại không đúng" và kết luận **CHƯA ĐẠT**: không giao file đó.
+- Mọi điểm đều có quy tắc nhảy riêng ghi đúng layer của nó (ASTM D6673: nhãn `# n` đặt tại điểm, trên layer của điểm): đường cắt (1), bấm (4), **đường nội bộ (8), lỗ khoan (13), đường may (14)**. Điểm trùng chỗ và nhảy như nhau dùng **cùng một số quy tắc**, để CAD không gắn nhầm quy tắc (góc bị kéo dài, đường nội bộ toả ra lung tung).
+- Hình `hinh/chong_size_*.svg` vẽ **từ file đã xuất, đọc lại**, có cả đường nội bộ và lỗ khoan: hình là cái CAD sẽ hiện.
+
+**Người dùng nói "mở trong CAD bị méo dáng / nhảy sai":**
+1. Hỏi (hoặc xem) ảnh chụp CAD và file: rập khách (`.dxf` + `.rul`), `<tên>_DATPM.dxf` + `.rul`, `NHAT_KY.md`.
+2. Kiểm tra cách import trước: file `.rul` cùng tên cùng thư mục; Optitex: chọn định dạng AAMA/ASTM, **bỏ chọn "Don't build Sizes"**, xem Setup > Layers Table (đường may có thể vào thành đường nội bộ). Size gốc CAD hiện có đúng size gốc trong báo cáo không.
+3. Chạy `check` trên rập làm việc: xem dòng đọc lại trong nhật ký, báo cáo dáng, hình chồng size.
+4. Nhảy sai thật thì chạy lại `grade` (theo RUL của khách, hoặc `--regrade` khi người dùng muốn nhảy lại toàn bộ theo thông số), rồi đọc lại báo cáo. Không bao giờ xoá nhảy size, không tự sửa file.
+5. Báo người dùng chỗ sai là gì (điểm nào, quy tắc nào, size nào) và đã sửa thế nào.
+
 ## Khi được gọi: chạy `review`, rồi hỏi
 
 1. Chạy `review` với file rập và bảng thông số (và map nếu đã có). Lệnh **không sửa gì**.
@@ -63,9 +78,10 @@ Khi rập có file `.rul` (cùng tên cạnh `.dxf`, hoặc `--rul`), `grade` m�
 2. **Size nào đạt thông số (mọi POM và đường may trong dung sai rập) thì giữ nguyên đúng số của RUL khách.**
 3. Size lệch: chỉnh **ít quy tắc nhất** để mọi POM và đường may về đúng thông số. Khi nhiều cách chỉnh cùng đạt (ví dụ 1/2 ngực đo cả thân trước lẫn thân sau), chọn cách làm bước nhảy của size đó giống cách khách nhảy các size khác. Quy tắc sai ở size này thường sai y như vậy ở size sau. Phần chỉnh dưới 0,1 mm giữ nguyên số của khách.
 4. Size có trong bảng thông số mà không có trong RUL: nối tiếp bước nhảy RUL rồi chỉnh theo thông số; file RUL xuất ra có thêm size đó.
-5. Báo cáo có bảng **Quy tắc đã chỉnh** (chi tiết, điểm, số quy tắc, size, RUL khách → mới, dời bao nhiêu mm) và sheet `Thay doi RUL`. Đọc bảng này cho người dùng: đó là chỗ RUL của khách sai.
+5. Đường nội bộ, lỗ khoan, đường may có quy tắc riêng trong file khách (vị trí túi, ly, nút…) **giữ đúng quy tắc của khách**; chỉ điểm nằm trên điểm đường cắt đã chỉnh mới đi theo điểm đó.
+6. Báo cáo có bảng **Quy tắc đã chỉnh** (chi tiết, điểm, số quy tắc, size, RUL khách → mới, dời bao nhiêu mm) và sheet `Thay doi RUL`. Đọc bảng này cho người dùng: đó là chỗ RUL của khách sai.
 
-`--regrade`: bỏ bước nhảy RUL của khách, nhảy lại toàn bộ theo thông số (cách bên dưới). Chỉ dùng khi người dùng yêu cầu. File xuất ra vẫn theo định dạng của khách, thêm quy tắc cho các điểm cong.
+`--regrade`: bỏ bước nhảy RUL của khách, nhảy lại toàn bộ theo thông số (cách bên dưới). Chỉ dùng khi người dùng yêu cầu. File xuất ra theo định dạng của khách khi đọc lại khớp từng điểm, nếu không thì theo ASTM D6673 với quy tắc ở mọi điểm.
 
 ### Rập không có RUL: nhảy thẳng từ bảng thông số
 
@@ -78,7 +94,7 @@ Không cần file quy tắc nhảy. Bảng thông số cho biết mỗi POM tăn
    - **giữ dáng size gốc**: đường cong giữa hai điểm góc được xoay và co giãn nguyên khối theo dây cung (không bẻ từng điểm), góc ở mỗi điểm góc giữ như size gốc, các điểm góc của một chi tiết dời đều nhau, điểm trên đường gập chỉ trượt dọc đường gập, bước nhảy của size sau nối tiếp đều bước của size trước.
    - Điểm đứng yên (zero point) của mỗi chi tiết: đầu dưới đường gập (ví dụ giữa trước tại lai); chi tiết không gập thì nở đều quanh tâm. Đặt riêng bằng `"zero": {"FRONT": "CF_HEM"}` trong map.
 3. **Kiểm tra dáng sau khi nhảy**: góc ở điểm góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt; đường cong bị xoay; điểm đi lùi giữa các size; POM không đạt được nếu không bẻ dáng.
-4. Ghi rập làm việc rồi **đọc lại chính file đó** để đo mọi size, so với thông số và xuất báo cáo.
+4. Ghi rập làm việc (quy tắc ở mọi điểm), **đọc lại chính file đó như CAD dựng các size**, so từng điểm với rập đã tính (khớp ≤ 0,15 mm), rồi đo mọi size, so với thông số và xuất báo cáo.
 
 Chi tiết nào không có POM hay đường may nào thì giữ nguyên ở mọi size và bị cảnh báo. Thêm POM hoặc khai báo đường may nối nó với chi tiết đã nhảy (ví dụ cạp may với thân, nẹp may với cổ). Kiến thức phân bổ bước nhảy để đánh giá kết quả: `references/grading.md`.
 

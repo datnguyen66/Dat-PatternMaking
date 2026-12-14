@@ -46,6 +46,8 @@ class Piece:
         self.boundary = boundary or []
         self.turn = set()        # vertex indices that are turn (corner) points
         self.grade = {}          # vertex index -> grade rule id (str)
+        self.xgrade = {}         # other graded points -> rule id: "i:L:V" internal line L vertex V,
+                                 # "d:I" drill I, "s:L:V" sew line L vertex V
         self.notches = []        # dicts {pt, s, type, rule, inward}
         self.sew = []            # list of polylines (list of pts), closed if first==last or flagged
         self.sew_closed = []     # parallel flags
@@ -63,6 +65,26 @@ class Piece:
         self.block = ""
         self.warnings = []
         self.extra = {}          # other key: value texts
+
+    # ---- graded points other than the outline and notches
+    def xpoints(self):
+        """(key, point) of every internal line vertex, drill and sew line vertex (keys as in xgrade)."""
+        for L, l in enumerate(self.internal):
+            for V, q in enumerate(l):
+                yield "i:%d:%d" % (L, V), q
+        for I, q in enumerate(self.drills):
+            yield "d:%d" % I, q
+        for L, l in enumerate(self.sew):
+            for V, q in enumerate(l):
+                yield "s:%d:%d" % (L, V), q
+
+    def xget(self, key):
+        t = key.split(":")
+        if t[0] == "i":
+            return self.internal[int(t[1])][int(t[2])]
+        if t[0] == "d":
+            return self.drills[int(t[1])]
+        return self.sew[int(t[1])][int(t[2])]
 
     # ---- geometry helpers
     def perimeter(self):
@@ -114,6 +136,7 @@ class Piece:
         p = Piece(self.name, self.size, [fn(q) for q in self.boundary])
         p.turn = set(self.turn)
         p.grade = dict(self.grade)
+        p.xgrade = dict(self.xgrade)
         p.notches = [dict(n, pt=fn(n["pt"])) for n in self.notches]
         p.sew = [[fn(q) for q in l] for l in self.sew]
         p.sew_closed = list(self.sew_closed)
@@ -137,6 +160,7 @@ class Piece:
             "boundary": [r(p) for p in self.boundary],
             "turn": sorted(self.turn),
             "grade": {str(k): v for k, v in sorted(self.grade.items())},
+            "xgrade": dict(sorted(self.xgrade.items())),
             "notches": [{"pt": r(n["pt"]), "type": n.get("type", "slit"), "rule": n.get("rule")} for n in self.notches],
             "sew": [[r(p) for p in l] for l in self.sew], "sew_closed": self.sew_closed,
             "internal": [[r(p) for p in l] for l in self.internal],
@@ -153,6 +177,7 @@ class Piece:
         p = Piece(d["name"], d.get("size", ""), [t(q) for q in d["boundary"]])
         p.turn = set(d.get("turn", []))
         p.grade = {int(k): str(v) for k, v in d.get("grade", {}).items()}
+        p.xgrade = {str(k): str(v) for k, v in d.get("xgrade", {}).items()}
         p.notches = [{"pt": t(n["pt"]), "type": n.get("type", "slit"), "rule": n.get("rule")} for n in d.get("notches", [])]
         p.sew = [[t(q) for q in l] for l in d.get("sew", [])]
         p.sew_closed = d.get("sew_closed", [True] * len(p.sew))
