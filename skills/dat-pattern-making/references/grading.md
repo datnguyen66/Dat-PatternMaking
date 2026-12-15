@@ -115,7 +115,7 @@ p, q ≈ 0,5–0,6 (phần ra sườn). Đặt trong `vars`, chỉnh cho khớp 
 1. **Kiểm tra trước khi nhảy.** Bảng thông số (bước nhảy đổi dấu, nhảy giật, thiếu giá trị), rập (gai nhọn, vòng tự cắt, điểm trùng, thiếu canh sợi, ít điểm góc), map (POM không đo được, đường may size gốc lệch, chi tiết không có POM). Còn LỖI thì dừng.
 2. **Điểm điều khiển.** Mọi điểm góc và mọi điểm có tên trong map. Điểm trên cạnh gập chỉ dời dọc theo cạnh gập. Điểm `zero` (mặc định: điểm góc thấp nhất trên cạnh gập) đứng yên.
 3. **Mục tiêu cho từng size.** POM = giá trị đo trên size gốc + bước nhảy của bảng thông số (cộng co rút); đường may = chênh lệch size gốc + thay đổi cử động. Size gốc lệch thông số thì độ lệch đó giữ nguyên ở mọi size: engine không sửa size gốc.
-4. **Giữ dáng.** Góc tại mỗi điểm góc giữ như size gốc; phần dời của mỗi chi tiết gần với một phép co giãn đều (affine); bước nhảy giữa các size đều nhau (size sau nối tiếp bước của size trước); dời càng ít càng tốt.
+4. **Giữ dáng, lồng song song.** Mỗi cạnh giữa hai điểm điều khiển giữ hướng như size gốc (lệch 0,5° tốn bằng một phần tư dung sai POM), nên các size lồng song song như rập nhảy trong CAD, chi tiết không xoay quanh một góc; góc tại mỗi điểm góc giữ như size gốc; phần dời của mỗi chi tiết gần với một phép co giãn đều (affine); bước nhảy giữa các size đều nhau (size sau nối tiếp bước của size trước); dời càng ít càng tốt.
 5. **Giải** bằng bình phương tối thiểu (Levenberg–Marquardt), các chi tiết may với nhau giải cùng nhau. Nhảy từ size gốc ra hai phía, từng size một.
 6. **Đường cong** giữa hai điểm điều khiển đi theo phép đồng dạng của dây cung: dáng cong của size gốc giữ nguyên, chỉ co giãn và xoay. Bấm, đường may, đường trong, lỗ khoan, canh sợi đi theo.
 7. **Ghi và đọc lại.** Quy tắc ở mọi điểm (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may). File vừa ghi được đọc lại như CAD dựng các size và so từng điểm với rập đã tính; không khớp là LỖI.
@@ -133,7 +133,7 @@ Mặc định `grade` giữ RUL của khách: size đạt thông số giữ nguy
 1. **POM mọi size**: ĐẠT. POM "chưa đạt" ở size xa: xem bước nhảy trong bảng thông số và xem POM đó có mâu thuẫn với POM khác không (ví dụ dài tay và dài vai + tay cùng điều khiển một điểm).
 2. **Bước nhảy rập** = bước nhảy thông số × co rút.
 3. **Đi đường may mọi size**: sườn, vai, giàng, đáy, cổ, đầu tay/vòng nách.
-4. **Dáng**: góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt là LỖI; đường cong xoay > 10° là cảnh báo; điểm "đi lùi" giữa hai size là cảnh báo. Xem `hinh/chong_size_<chi tiết>.svg`: các size phải chồng đều, song song.
+4. **Dáng**: cạnh xoay > 2° là cảnh báo, > 5° là LỖI (các size không lồng song song); góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt là LỖI; đường cong xoay > 10° là cảnh báo; điểm "đi lùi" giữa hai size là cảnh báo. Xem `hinh/chong_size_<chi tiết>.svg`: các size phải chồng đều, song song.
 5. **Chi tiết không nhảy**: chi tiết không có POM và không có đường may nối với chi tiết đã nhảy thì giữ nguyên size gốc ở mọi size. Thêm POM hoặc `seams` nếu chi tiết đó phải nhảy.
 6. Muốn đổi kết quả: sửa map (thêm điểm có tên giữa đường cong dài, khai báo `zero`, đặt `"grade": false` cho POM tham khảo) rồi chạy lại `grade`.
 

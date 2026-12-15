@@ -39,7 +39,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade rap.dxf --spec thongso.x
 | Xem file rập: chi tiết, size, đơn vị, layer, canh sợi, bấm, đường may | `inspect` | bảng tóm tắt, SVG |
 | Đánh số điểm rập để viết map đo | `points` | danh sách điểm + SVG |
 | Đọc và soát lỗi bảng thông số | `spec` | bảng thông số, cảnh báo |
-| Tự kiểm tra engine | `selftest` | 30 bài test |
+| Tự kiểm tra engine | `selftest` | 33 bài test |
 
 ### Một thư mục, một rập
 
@@ -150,7 +150,7 @@ skills/dat-pattern-making/
                              đi đường may, checklist sản xuất, sự cố, thuật ngữ
   templates/                 map đo áo/quần, layer map, spec mẫu, từ điển tên chi tiết
   examples/basic-tee/        ví dụ hoàn chỉnh
-  tests/                     test_datpm.py (30 test), make_example.py
+  tests/                     test_datpm.py (33 test), make_example.py
 ```
 
 ## Độ tin cậy và giới hạn

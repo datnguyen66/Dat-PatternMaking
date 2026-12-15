@@ -86,7 +86,7 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 Khi rập có file `.rul` (cùng tên cạnh `.dxf`, hoặc `--rul`), `grade` mặc định:
 1. Kiểm tra trước khi nhảy như dưới, cộng thêm: RUL thiếu quy tắc, size của bảng thông số không có trong RUL, size nào của RUL lệch bước nhảy thông số (POM nào, bao nhiêu).
 2. **Size nào đạt thông số (mọi POM và đường may trong dung sai rập) thì giữ nguyên đúng số của RUL khách.**
-3. Size lệch: chỉnh **ít quy tắc nhất** để mọi POM và đường may về đúng thông số. Khi nhiều cách chỉnh cùng đạt (ví dụ 1/2 ngực đo cả thân trước lẫn thân sau), chọn cách làm bước nhảy của size đó giống cách khách nhảy các size khác. Quy tắc sai ở size này thường sai y như vậy ở size sau. Phần chỉnh dưới 0,1 mm giữ nguyên số của khách.
+3. Size lệch: chỉnh **ít quy tắc nhất**, giữ hướng các cạnh như size đó của khách (chỉnh là dời cạnh song song, không bẻ, không xoay) để mọi POM và đường may về đúng thông số. Khi nhiều cách chỉnh cùng đạt (ví dụ 1/2 ngực đo cả thân trước lẫn thân sau), chọn cách làm bước nhảy của size đó giống cách khách nhảy các size khác. Quy tắc sai ở size này thường sai y như vậy ở size sau. Phần chỉnh dưới 0,1 mm giữ nguyên số của khách.
 4. Size có trong bảng thông số mà không có trong RUL: nối tiếp bước nhảy RUL rồi chỉnh theo thông số; file RUL xuất ra có thêm size đó.
 5. Đường nội bộ, lỗ khoan, đường may có quy tắc riêng trong file khách (vị trí túi, ly, nút…) **giữ đúng quy tắc của khách**; chỉ điểm nằm trên điểm đường cắt đã chỉnh mới đi theo điểm đó.
 6. Báo cáo có bảng **Quy tắc đã chỉnh** (chi tiết, điểm, số quy tắc, size, RUL khách → mới, dời bao nhiêu mm) và sheet `Thay doi RUL`. Đọc bảng này cho người dùng: đó là chỗ RUL của khách sai.
@@ -101,9 +101,10 @@ Không cần file quy tắc nhảy. Bảng thông số cho biết mỗi POM tăn
 2. **Nhảy từng size từ size liền trước**, đi ra ngoài từ size gốc (M → L → XL, M → S → XS). Với mỗi size, máy tìm độ dời của **các điểm góc** (và các điểm có tên trong map) để:
    - mỗi POM thay đổi **đúng bằng bước nhảy của bảng thông số** (giá trị size gốc đo trên rập + bước nhảy);
    - mọi đường may trong map vẫn khớp với cùng cử động như size gốc;
+   - **các size lồng song song như rập nhảy trong CAD**: mỗi cạnh (dây cung giữa hai điểm góc) **giữ hướng** như size gốc, chi tiết chỉ nở ra chứ không xoay quanh một góc, không xoè hình quạt;
    - **giữ dáng size gốc**: đường cong giữa hai điểm góc được xoay và co giãn nguyên khối theo dây cung (không bẻ từng điểm), góc ở mỗi điểm góc giữ như size gốc, các điểm góc của một chi tiết dời đều nhau, điểm trên đường gập chỉ trượt dọc đường gập, bước nhảy của size sau nối tiếp đều bước của size trước.
    - Điểm đứng yên (zero point) của mỗi chi tiết: đầu dưới đường gập (ví dụ giữa trước tại lai); chi tiết không gập thì nở đều quanh tâm. Đặt riêng bằng `"zero": {"FRONT": "CF_HEM"}` trong map.
-3. **Kiểm tra dáng sau khi nhảy**: góc ở điểm góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt; đường cong bị xoay; điểm đi lùi giữa các size; POM không đạt được nếu không bẻ dáng.
+3. **Kiểm tra dáng sau khi nhảy**: cạnh xoay so với size gốc (chế độ RUL: so với size của khách) > 2° là cảnh báo, **> 5° là LỖI "không lồng song song"**; góc ở điểm góc đổi > 3° là cảnh báo, > 8° là LỖI; đường viền tự cắt; đường cong bị xoay; điểm đi lùi giữa các size; POM không đạt được nếu không bẻ dáng.
 4. Ghi rập làm việc (quy tắc ở mọi điểm), **đọc lại chính file đó như CAD dựng các size**, so từng điểm với rập đã tính (khớp ≤ 0,15 mm), rồi đo mọi size, so với thông số và xuất báo cáo.
 
 Chi tiết nào không có POM hay đường may nào thì giữ nguyên ở mọi size và bị cảnh báo. Thêm POM hoặc khai báo đường may nối nó với chi tiết đã nhảy (ví dụ cạp may với thân, nẹp may với cổ). Kiến thức phân bổ bước nhảy để đánh giá kết quả: `references/grading.md`.

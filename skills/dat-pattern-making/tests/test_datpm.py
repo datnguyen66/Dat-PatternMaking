@@ -694,6 +694,45 @@ def test_without_a_customer_rul_the_skill_writes_inches():
     assert g.source_unit == "in" and g.sizes == ["S", "M", "L", "XL"]
 
 
+def test_a_size_that_turns_instead_of_growing_is_a_fail():
+    g = dxfio.read_graded(os.path.join(EX, "tee_graded.dxf"))
+    pm = measure.load_map(os.path.join(EX, "pom_map.json"))
+    ok = specgrade.shape_check(g, "M", pm, {})
+    assert not [r for r in ok if "nest parallel" in r["msg"]], ok
+    p = g.get("FRONT", "XL")
+    c = p.boundary[0]
+    p.boundary = [geom.add(c, geom.rotate(geom.sub(q, c), 0.12)) for q in p.boundary]     # about 7 degrees
+    bad = specgrade.shape_check(g, "M", pm, {})
+    assert [r for r in bad if r["level"] == "FAIL" and r["size"] == "XL" and "nest parallel" in r["msg"]], bad
+
+
+def test_a_corner_that_changes_angle_a_lot_is_reported_not_a_crash():
+    g = dxfio.read_graded(os.path.join(EX, "tee_graded.dxf"))
+    pm = measure.load_map(os.path.join(EX, "pom_map.json"))
+    p, b = g.get("FRONT", "XL"), g.get("FRONT", "M")
+    cust = list(p.boundary)                 # the customer's XL before the bad change
+    k = sorted(b.turn)[1]
+    p.boundary[k] = geom.add(p.boundary[k], (40.0, 60.0))
+    for info in ({}, {"refs": {"FRONT": lambda s: cust}}):
+        rows = specgrade.shape_check(g, "M", pm, info)
+        assert [r for r in rows if r["level"] == "FAIL" and "changes angle" in r["msg"]], rows
+
+
+def test_no_message_glues_a_string_onto_a_format():
+    """'a %s' + b % x formats b, not 'a %s': the grade stopped on such a line (2.0.0 to 2.3.0)."""
+    import ast
+    bad = []
+    for f in sorted(os.listdir(os.path.join(SKILL, "scripts"))):
+        if f.endswith(".py"):
+            t = ast.parse(open(os.path.join(SKILL, "scripts", f), encoding="utf-8").read())
+            for n in ast.walk(t):
+                if (isinstance(n, ast.BinOp) and isinstance(n.op, ast.Add) and isinstance(n.right, ast.BinOp)
+                        and isinstance(n.right.op, ast.Mod) and isinstance(n.left, ast.Constant)
+                        and isinstance(n.left.value, str) and "%" in n.left.value):
+                    bad.append("%s:%d" % (f, n.lineno))
+    assert not bad, bad
+
+
 if __name__ == "__main__":
     import io
     import contextlib

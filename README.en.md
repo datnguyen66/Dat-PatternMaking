@@ -39,7 +39,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade pattern.dxf --spec spec.
 | Inspect a pattern file: pieces, sizes, unit, layers, grain lines, notches, sew lines | `inspect` | summary, SVG |
 | Number the points of a piece to write the POM map | `points` | point list + SVG |
 | Read and sanity-check the spec sheet | `spec` | spec table, warnings |
-| Test the engine | `selftest` | 30 tests |
+| Test the engine | `selftest` | 33 tests |
 
 ### One folder, one pattern
 
@@ -152,7 +152,7 @@ skills/dat-pattern-making/
                              seam walking, production checklist, troubleshooting, glossary
   templates/                 POM maps for tops/pants, layer map, spec template, piece-name glossary
   examples/basic-tee/        complete worked example
-  tests/                     test_datpm.py (30 tests), make_example.py
+  tests/                     test_datpm.py (33 tests), make_example.py
 ```
 
 ## Reliability and limits

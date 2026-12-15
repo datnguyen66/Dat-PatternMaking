@@ -428,6 +428,11 @@ W_ZERO = 300.0     # mm: keeps the piece where it is (removes the free translati
 W_HOLD = 0.05      # mm: the zero point of a piece
 W_ANGLE_RUL = 5.0  # degrees: RUL mode, the steps of the customer's grading keep the shape
 W_REG = 2.0        # mm: tie-break of RUL corrections, toward regular steps of the customer's grading
+W_DIR = 0.5        # degrees: every edge (chord between two corners) keeps its direction, so the sizes nest
+                   # parallel like a CAD grade (no piece turning around a corner, no fan)
+W_DIR_RUL = 3.0    # degrees: RUL mode, against the customer's own size (loose: a wrong rule of the customer turns edges too)
+DIR_LEN = 30.0     # mm
+NEST_WARN, NEST_FAIL = 2.0, 5.0   # degrees an edge may turn against the base before it shows in the nest: shorter edges count less (their direction is less visible)
 W_KEEP = 4.0       # mm: a change of the customer's rule (RUL mode) costs as much as a quarter of a POM tolerance
 
 
@@ -659,7 +664,7 @@ def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
                         mir = [-v for v in (absd.get(m) or cust_along(m))] if m else None
                         pr = _ratio_pred(vs, [0.0] * len(vs), mir, cj) if mir else list(cj)
                     opts = {"w_zero": W_KEEP, "w_first": 1e6, "w_step": 1e6, "keep_if_ok": True, "sparse": True,
-                            "reg": (cj, pr, W_REG), "w_angle": W_ANGLE_RUL}
+                            "reg": (cj, pr, W_REG), "w_angle": W_ANGLE_RUL, "w_dir": W_DIR_RUL}
                 x, st = _solve_size(s, vs, prev, prev2, comp, pieces, bps, pm, tg, ti, deps, [] if rulc else aff, base, opts)
                 info["sizes"].setdefault(s, []).append(st)
                 if rulc:
@@ -798,10 +803,14 @@ def _solve_size(s, vs, prev, prev2, comp, pieces, bps, pm, tg, ti, deps, aff, ba
         e.pieces = list(bps.pieces) + [cache[n][0] for n in comp]
         return e
 
+    w_dir = opts.get("w_dir", W_DIR)
+
     def angle_res(n, newf):
         pc = pieces[n]
         ref = pc["ref"](s) if "ref" in pc else pc["fpts"]
-        return [(geom.angle_at(newf, k) - geom.angle_at(ref, k)) / w_angle for k in pc["anchors"]]
+        out = [(geom.angle_at(newf, k) - geom.angle_at(ref, k)) / w_angle for k in pc["anchors"]]
+        out += [d / w_dir for d in edge_turns(ref, newf, pc["anchors"])]
+        return out
 
     def residuals(x, cache, only_t=None, only_p=None):
         R = measure.Resolver(ps_of(cache), pm)
@@ -931,6 +940,27 @@ def _solve_size(s, vs, prev, prev2, comp, pieces, bps, pm, tg, ti, deps, aff, ba
                "unreached": [tg[i][1] for i, v in rt.items() if abs(v) * tg[i][3] > tg[i][4]], "kept": False}
 
 
+def edge_turns(ref, new, anchors, min_len=5.0):
+    """Turn (degrees, weighted by edge length up to DIR_LEN) of every edge between two consecutive
+    anchors, new outline against ref. Zero for every edge = the size nests parallel to ref."""
+    A = sorted(set(anchors))
+    out = []
+    n = len(ref)
+    for t in range(len(A)):
+        i, j = A[t], A[(t + 1) % len(A)]
+        if i == j:
+            continue
+        c0 = complex(*ref[j]) - complex(*ref[i])
+        c1 = complex(*new[j]) - complex(*new[i])
+        L = abs(c0)
+        if L < min_len or abs(c1) < 1e-6 or (len(A) == 2 and t == 1 and (j - i) % n == 0):
+            out.append(0.0)
+            continue
+        r = c1 / c0
+        out.append(math.degrees(math.atan2(r.imag, r.real)) * min(1.0, L / DIR_LEN))
+    return out
+
+
 # ---------------------------------------------------------------- after grading
 def shape_check(out, base, pmap, info):
     """Shape of every graded size against the base: corner angles, self-crossing, curves turned,
@@ -957,7 +987,7 @@ def shape_check(out, base, pmap, info):
             worst = max(((min(abs(geom.angle_at(f1, k) - geom.angle_at(f0, k)), abs(geom.angle_at(f1, k) - geom.angle_at(fb, k))), k)
                          for k in anc), default=(0.0, None))
             if worst[0] > 8:
-                rows.append({"level": "FAIL", "piece": n, "size": s, "msg": "corner %s changes angle by %.1f degrees: the shape is not the base shape" + (" (customer's size)" if ref else "") % (worst[1], worst[0])})
+                rows.append({"level": "FAIL", "piece": n, "size": s, "msg": ("corner %s changes angle by %.1f degrees: the shape is not the base shape" % (worst[1], worst[0])) + (" (customer's size)" if ref else "")})
             elif worst[0] > 3:
                 rows.append({"level": "WARN", "piece": n, "size": s, "msg": "corner %s changes angle by %.1f degrees" % (worst[1], worst[0])})
             xs = geom.self_intersections(p.boundary)
@@ -973,8 +1003,16 @@ def shape_check(out, base, pmap, info):
                 if abs(c0) < 1 or abs(c1) < 1:
                     continue
                 rot = abs(math.degrees(math.atan2((c1 / c0).imag, (c1 / c0).real)))
-                if rot > 10:
-                    rows.append({"level": "WARN", "piece": n, "size": s, "msg": "curve %d-%d turns %.0f degrees against the base" % (i, j, rot)})
+                if ref:     # RUL mode: the customer's own size is the reference when it turns too
+                    cb = complex(*fb[j]) - complex(*fb[i])
+                    if abs(cb) >= 1:
+                        rot = min(rot, abs(math.degrees(math.atan2((c1 / cb).imag, (c1 / cb).real))))
+                if rot > NEST_FAIL and abs(c0) >= DIR_LEN:
+                    rows.append({"level": "FAIL", "piece": n, "size": s, "msg": "edge %d-%d turns %.1f degrees: the sizes do not nest "
+                                 "parallel (the piece turns instead of growing)" % (i, j, rot)})
+                elif rot > NEST_WARN and abs(c0) >= DIR_LEN:
+                    rows.append({"level": "WARN", "piece": n, "size": s, "msg": "edge %d-%d turns %.1f degrees against the %s" % (
+                        i, j, rot, "customer's size" if ref else "base")})
     for i in nest_checks(out, base):
         if "backwards" in i["msg"] or i["level"] == "FAIL":
             rows.append({"level": i["level"], "piece": i["piece"], "size": "", "msg": i["msg"]})
