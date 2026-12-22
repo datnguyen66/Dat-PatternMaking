@@ -204,17 +204,17 @@ def test_chinese_piece_names_gbk():
 
 def test_vietnamese_piece_names():
     V = lambda n: names.vietnamese_name(n)[0]
-    assert V("\u524d\u7247") == "THANTRUOC"                     # 前片
-    assert V("\u540e\u7247") == "THANSAU"                       # 后片
+    assert V("\u524d\u7247") == "THAN TRUOC"                    # 前片
+    assert V("\u540e\u7247") == "THAN SAU"                       # 后片
     assert V("\u8896\u5b50") == "TAY"                           # 袖子
-    assert V("\u5de6\u524d\u7247") == "THANTRUOCTRAI"          # 左前片
-    assert V("\u9886\u5ea7") == "CHANCO"                        # 领座
-    assert V("\u00c7\u00b0\u00c6\u00ac") == "THANTRUOC"       # 'Ç°Æ¬' = 前片 read with the wrong code page
-    assert V("Th\u00e2n Tr\u01b0\u1edbc") == "THANTRUOC"       # 'Thân Trước'
-    assert V("\u0110\u00e1p t\u00fai") == "DAPTUI"             # 'Đáp túi' is not garbled text
-    assert V("FRONT") == "FRONT"
+    assert V("\u5de6\u524d\u7247") == "THAN TRUOC TRAI"          # 左前片
+    assert V("\u9886\u5ea7") == "CHAN CO"                        # 领座
+    assert V("\u00c7\u00b0\u00c6\u00ac") == "THAN TRUOC"      # 'Ç°Æ¬' = 前片 read with the wrong code page
+    assert V("Th\u00e2n Tr\u01b0\u1edbc") == "THAN TRUOC"      # 'Thân Trước'
+    assert V("\u0110\u00e1p t\u00fai") == "DAP TUI"             # 'Đáp túi' is not garbled text
+    assert V("FRONT") == "THAN TRUOC" and V("FRONT LINING") == "LOT TRUOC" and V("P1") == "P1"
     assert names.vietnamese_name("\u5947\u602a")[1]             # unknown word: a note asks for a --name-map
-    assert V("\u5947\u602a") == "" and names.translate("\u5947\u602a", {"\u5947\u602a": "Chi ti\u1ebft ph\u1ee5"})[0] == "CHITIETPHU"
+    assert V("\u5947\u602a") == "" and names.translate("\u5947\u602a", {"\u5947\u602a": "Chi ti\u1ebft ph\u1ee5"})[0] == "CHI TIET PHU"
 
 
 # ---------------------------------------------------------------- grading from the spec
@@ -361,7 +361,7 @@ def test_working_folder_one_pattern():
     assert datpm.main(["review", src] + args) == 0
     assert not [f for f in os.listdir(out) if f.endswith(".dxf")]
     # grade -> ONE pattern: tee_DATPM.dxf + .rul, sizes nested on one piece
-    assert datpm.main(["grade", src] + args) == 0
+    assert datpm.main(["grade", src] + args + ["--keep-names"]) == 0
     pats = sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul")))
     assert pats == ["tee_DATPM.dxf", "tee_DATPM.rul"], pats
     raw = dxfio.read_pattern(os.path.join(out, "tee_DATPM.dxf"))
@@ -369,16 +369,16 @@ def test_working_folder_one_pattern():
     # rename works on the GRADED pattern, in place (no new folder)
     assert datpm.main(["rename", src]) == 0
     g = dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf"))
-    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
+    assert g.piece_names() == ["THAN TRUOC", "THAN SAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
     assert sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul"))) == pats
     # check measures the working pattern (graded + renamed); the map with the Chinese names still works
     assert datpm.main(["check", src] + args) == 0
     # grade again goes on from the working pattern (renamed) and keeps one file
     assert datpm.main(["grade", src] + args) == 0
-    assert dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf")).piece_names() == ["THANTRUOC", "THANSAU", "TAY"]
+    assert dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf")).piece_names() == ["THAN TRUOC", "THAN SAU", "TAY"]
     assert sorted(f for f in os.listdir(out) if f.endswith((".dxf", ".rul"))) == pats
     log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read()
-    assert log.count("**grade**") == 2 and "**rename**" in log and "THANTRUOC" in log
+    assert log.count("**grade**") == 2 and "**rename**" in log and "THAN TRUOC" in log
     assert open(src, "rb").read() == before                                   # the original is never changed
     # another pattern in the same folder is refused unless --new / another --out
     other = os.path.join(job, "other.dxf")
@@ -488,7 +488,7 @@ def test_grade_keeps_customer_rul_fixes_wrong_rule():
     dxf, bad = _customer(d, err=5.0)
     out = os.path.join(d, "out")
     args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]
-    assert datpm.main(["grade", dxf] + args) == 0
+    assert datpm.main(["grade", dxf] + args + ["--keep-names"]) == 0
     # the output IS the customer's file: same DXF bytes, same RUL header and rule numbers
     assert open(os.path.join(out, "cust_DATPM.dxf"), "rb").read() == open(dxf, "rb").read()
     a = open(os.path.join(d, "cust.rul"), encoding="latin-1").read().splitlines()
@@ -514,7 +514,7 @@ def test_grade_keeps_a_correct_rul_untouched():
     mp = os.path.join(d, "map.json")
     json.dump(pm, open(mp, "w", encoding="utf-8"))
     out = os.path.join(d, "out")
-    datpm.main(["grade", dxf, "--spec", os.path.join(EX, "spec.csv"), "--map", mp, "--out", out])
+    datpm.main(["grade", dxf, "--spec", os.path.join(EX, "spec.csv"), "--map", mp, "--out", out, "--keep-names"])
     assert open(os.path.join(out, "cust_DATPM.rul"), "rb").read() == open(os.path.join(d, "cust.rul"), "rb").read()
     assert open(os.path.join(out, "cust_DATPM.dxf"), "rb").read() == open(dxf, "rb").read()
 
@@ -540,7 +540,7 @@ def test_grade_adds_a_spec_size_missing_from_the_rul_and_rename_keeps_the_format
     open(sp, "w", encoding="utf-8").write("\n".join(new) + "\n")
     out = os.path.join(d, "out")
     args = ["--spec", sp, "--map", mp, "--out", out]
-    datpm.main(["grade", dxf] + args)
+    datpm.main(["grade", dxf] + args + ["--keep-names"])
     rul = open(os.path.join(out, "cust_DATPM.rul"), encoding="latin-1").read()
     assert "SIZE LIST: S M L XL XXL" in rul and "NUMBER OF SIZES: 5" in rul and "D 13.1" in rul
     g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
@@ -553,7 +553,7 @@ def test_grade_adds_a_spec_size_missing_from_the_rul_and_rename_keeps_the_format
     assert datpm.main(["rename", dxf, "--out", out]) == 0
     assert open(os.path.join(out, "cust_DATPM.rul"), "rb").read() == before
     g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
-    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL", "XXL"]
+    assert g.piece_names() == ["THAN TRUOC", "THAN SAU", "TAY"] and g.sizes == ["S", "M", "L", "XL", "XXL"]
     a = dbefore.splitlines()
     b = open(os.path.join(out, "cust_DATPM.dxf"), "rb").read().splitlines()
     assert len(a) == len(b) and [x for x, y in zip(a, b) if x != y] == [x for x in a if b"Piece Name" in x]
@@ -622,7 +622,7 @@ def test_regrade_writes_rules_only_where_needed_and_reads_back_exactly():
     dxf, bad, own = _customer_inner(d)
     out = os.path.join(d, "out")
     args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out, "--regrade"]
-    datpm.main(["grade", dxf] + args)
+    datpm.main(["grade", dxf] + args + ["--keep-names"])
     w = dxfio.read_pattern(os.path.join(out, "cust_DATPM.dxf"))
     f = w.get("FRONT", "M")
     keys = [k for k, _ in f.xpoints()]
@@ -705,7 +705,7 @@ def test_an_old_skill_format_working_pattern_is_rebuilt_from_the_customer_files(
     log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read().splitlines()[-1]
     assert "định dạng file của khách" in log and "đọc lại khớp" in log, log
     g = dxfio.read_graded(os.path.join(out, "cust_DATPM.dxf"))
-    assert g.piece_names() == ["THANTRUOC", "THANSAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
+    assert g.piece_names() == ["THAN TRUOC", "THAN SAU", "TAY"] and g.sizes == ["S", "M", "L", "XL"]
     rep = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
     assert "Đối chiếu sau khi import vào CAD" in rep
 
@@ -861,6 +861,73 @@ def test_grade_repairs_the_base_and_writes_the_labels_asked():
     assert datpm.main(["rename", src, "--out", out, "--size-names", "S=XS1"]) == 0
     raw = dxfio.read_graded(os.path.join(out, dx))
     assert "XS1" in raw.sizes and len(raw.sizes) == 4, raw.sizes
+
+
+# ---------------------------------------------------------------- 4.0: book, translation, names, seams
+def test_translation_keeps_codes_and_fills_only_known_words():
+    import translate as T
+    assert not T.needs_translation("WBH01") and not T.needs_translation("20 1/2") and not T.needs_translation("XL")
+    assert not T.needs_translation("Chi\u1ec1u cao l\u01b0ng thun")            # already Vietnamese
+    assert T.needs_translation("Waist Band Height") and T.needs_translation("\u80f8\u56f4")
+    assert T.guess("Pleat Depth") == "\u0110\u1ed9 s\u00e2u ly"
+    assert T.guess("Inseam - Not Graded INL02").endswith("INL02")              # the code inside stays
+    assert T.guess("Waist width at Center WB - Relaxed blah") == ""            # an unknown word: Claude translates
+    rows = [["POM", "Description", "S", "M"], ["A", "Pleat Depth", 1, 1], ["B", "Strange words here", 2, 2]]
+    path = os.path.join(TMP, "ban_dich.json")
+    tm, missing, guessed = T.prepare(rows, path)
+    assert missing == ["Strange words here"] and "Pleat Depth" in guessed
+    tm = json.load(open(path, encoding="utf-8"))
+    tm["Strange words here"] = "Ch\u1eef l\u1ea1"
+    json.dump(tm, open(path, "w", encoding="utf-8"), ensure_ascii=False)
+    assert T.prepare(rows, path)[1] == []                                       # a translation is kept
+
+
+def test_spec_rows_with_the_same_code_are_kept_apart():
+    sp = os.path.join(TMP, "dup.csv")
+    open(sp, "w", encoding="utf-8").write("Code,Description,S,M\nL1,CF length,10,11\nL1,CB length,12,13\n")
+    d = specmod.load(sp, unit="cm")
+    assert [p["code"] for p in d["poms"]] == ["L1", "L1#2"] and d["poms"][1]["values"]["M"] == 13
+
+
+def test_grade_names_pieces_in_vietnamese_and_writes_the_book():
+    job = os.path.join(TMP, "book")
+    os.makedirs(job)
+    src = os.path.join(job, "tee.dxf")
+    shutil.copy(os.path.join(EX, "tee_base_M.dxf"), src)
+    out = os.path.join(job, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]
+    assert datpm.main(["grade", src] + args) == 0
+    g = dxfio.read_graded(os.path.join(out, "tee_DATPM.dxf"))
+    assert g.piece_names() == ["THAN TRUOC", "THAN SAU", "TAY"], g.piece_names()
+    xl = os.path.join(out, "BANG_DO_tee.xlsx")
+    assert os.path.exists(xl) and os.path.exists(os.path.join(out, "ban_dich.json"))
+    try:
+        import openpyxl
+    except ImportError:
+        return
+    wb = openpyxl.load_workbook(xl)
+    assert wb.sheetnames[:2] == ["THONG SO", "KHOP DUONG MAY"] and "DO DUONG MAY" in wb.sheetnames
+    cells = [str(c.value) for row in wb["THONG SO"].iter_rows() for c in row if c.value is not None]
+    assert any(x.startswith("1. B\u1ea2NG TH\u00d4NG S\u1ed0") for x in cells)
+    assert any(x.startswith("2. B\u1ea2NG \u0110O R\u1eacP") for x in cells) and any(x.startswith("3. B\u01af\u1edaC NH\u1ea2Y") for x in cells)
+    seams = [str(c.value) for row in wb["KHOP DUONG MAY"].iter_rows() for c in row if c.value is not None]
+    assert any("tay l\u1edbn h\u01a1n n\u00e1ch" in x for x in seams), seams[:40]   # sleeve cap against the armholes
+    # check measures the same as grade (the renumbered map is kept with the working pattern)
+    assert datpm.main(["check", src] + args) == 0
+
+
+def test_sewing_edges_found_again_in_every_size():
+    import seamauto
+    ps = dxfio.read_graded(os.path.join(EX, "tee_graded.dxf")) if os.path.exists(os.path.join(EX, "tee_graded.dxf")) else None
+    if ps is None:
+        return
+    m = seamauto.measure_all(ps, ps.sizes[len(ps.sizes) // 2])
+    for nm, d in m.items():
+        assert len(d["base"]) >= 3, nm
+        for s, v in d["sizes"].items():
+            assert len(v) == len(d["base"]) and all(x and x > 0 for x in v), (nm, s, v)
+    pairs = seamauto.guess_pairs(m, {"SLEEVE": "TAY"})
+    assert any(p["kind"] == "tay \u2013 n\u00e1ch" for p in pairs)
 
 
 if __name__ == "__main__":

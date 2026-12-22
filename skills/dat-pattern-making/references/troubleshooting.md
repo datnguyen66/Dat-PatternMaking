@@ -22,7 +22,7 @@
 | Excel không mở `BAO_CAO_KIEM_TRA.xlsx` | (hiếm) | dùng `BAO_CAO_KIEM_TRA.md` |
 | Spec đọc nhầm dòng tiêu đề | có dòng số phía trên | `--header-row N` hoặc `--sizes` |
 | Spec `.xls` | Excel 97 | lưu lại thành `.xlsx` |
-| Tên chi tiết thành `Ç°Æ¬`, `ºóÆ¬`, `Ðä×Ó` | tên tiếng Trung (前片, 后片, 袖子) mã GBK bị đọc như bảng mã châu Âu | engine tự giải mã lại và đổi sang tiếng Việt không dấu: `THANTRUOC`, `THANSAU`, `TAY`; nếu vẫn sai: `--encoding gbk` |
+| Tên chi tiết thành `Ç°Æ¬`, `ºóÆ¬`, `Ðä×Ó` | tên tiếng Trung (前片, 后片, 袖子) mã GBK bị đọc như bảng mã châu Âu | `grade` tự giải mã lại và ghi tên tiếng Việt không dấu vào file xuất ra: `THAN TRUOC`, `THAN SAU`, `TAY`; nếu vẫn sai: `--encoding gbk` |
 | `no Vietnamese for 奇 怪` | chữ chưa có trong từ điển tên chi tiết | thêm vào file JSON (mẫu `templates/piece-names.example.json`) rồi `rename --name-map file.json` |
 | `grade` dừng, báo "CHƯA NHẢY SIZE" | kiểm tra trước khi nhảy còn LỖI (gai, tự cắt, POM không đo được) | sửa rập trong CAD hoặc sửa map; `--force` chỉ khi người dùng đồng ý |
 | Mở trong CAD: đường nội bộ toả ra lung tung, góc bị kéo dài, khác hình báo cáo | Điểm đường nội bộ / bấm / đường may không có quy tắc riêng, hoặc hai nhãn quy tắc khác số chồng tại một chỗ, nên CAD tự đoán hoặc gắn nhầm. Hoặc rập do script khác (không phải `datpm.py`) ghi ra | Chạy lại `grade` bằng skill (bản ≥ 2.1.0 đặt quy tắc ở mọi điểm, điểm trùng chỗ chung một số quy tắc, đọc lại kiểm tra từng điểm). Xem nhật ký: phải có "đọc lại khớp từng điểm mọi size". Kiểm tra cách import (dưới). **Không bao giờ xoá nhảy size để "sửa" dáng** |
@@ -37,7 +37,11 @@
 | Góc đổi > 8° (LỖI dáng) | POM kéo một điểm góc ngược chiều nhau, hoặc thiếu điểm góc giữa đường cong dài | xem map; đánh dấu thêm điểm có tên ở giữa đường cong |
 | `rập khác đã có trong thư mục này` | `out` đang làm việc với một rập khác | `--out thu_muc_khac`, hoặc `--new` để bắt đầu lại |
 | Mở trong Modaris/Optitex: một số size **mọc ra chi tiết nhỏ / vòng lồi lõm** ở đỉnh ly, đường cong gãy | Rập gốc có móc nhỏ (đường quay lại < 0,6 mm), điểm trùng, vòng tự cắt nhỏ; nhảy size làm chúng to ra. Hoặc file xuất ra mất loại điểm góc/cong trên đường ly, đường may (bản ≤ 3.0), CAD vuốt cong qua các khúc gấp | Chạy lại `grade --new` bằng bản ≥ 3.1.0: tự sửa rập gốc trước khi nhảy (mục "Sửa rập gốc trước khi nhảy size" trong báo cáo) và giữ loại điểm như rập gốc |
-| Chi tiết lót biến mất, rập ra thiếu chi tiết | Lót và thân trùng tên block (前片 / 前片); bản ≤ 3.0 chỉ giữ một | Bản ≥ 3.1.0 giữ cả hai, cái thứ hai tên `前片#2`. Đặt tên bằng `--piece-names "前片#2=前片,前片=LOT TRUOC"` |
+| Chi tiết lót biến mất, rập ra thiếu chi tiết | Lót và thân trùng tên block (前片 / 前片); bản ≤ 3.0 chỉ giữ một | Bản ≥ 3.1.0 giữ cả hai, cái thứ hai tên `前片#2`. Bản 4.0 tự đặt `THAN TRUOC` / `LOT TRUOC` (xem hình để xác nhận); đặt lại bằng `--piece-names "前片#2=THAN TRUOC,前片=LOT TRUOC"` |
 | Dấu bấm hiện bên trong chi tiết, cách mép đúng bằng đường may | Bấm vẽ trên đường may | Có dấu bấm tương ứng ở đường cắt: đó là dấu điểm may (ly), giữ nguyên. Không có: `grade` tự dời ra đường cắt |
 | Cần size `OO` thay cho `00`, hoặc tên chi tiết khác trong file xuất ra | | `--size-names "00=OO"`, `--piece-names "..."` (cho `grade` hoặc `rename`) |
 | Váy xếp ly / cạp chun nhảy ra đường ly toả hình quạt lộn xộn, chạy rất lâu | Chi tiết nhiều điểm, mỗi điểm nhảy riêng | Map: `"method": {"FRONT": "affine"}` (cả chi tiết nở đều), chi tiết hình quạt thêm `"polar": {"FRONT": ["HEM_R", "WAIST_R", "HEM_L", "WAIST_L"]}` |
+| `check` ra số đo khác `grade` trên cùng rập (lệch đều vài phân) | Bản ≤ 3.1 đánh số lại điểm của map sau khi sửa rập gốc nhưng không lưu: `check` đo bằng số điểm cũ | Bản ≥ 4.0 lưu `out/pom_map_DATPM.json` và mọi lệnh đọc rập làm việc dùng map đó |
+| Bảng đo: dòng chữ nhỏ trống hoặc có `(?)` | Ô đó chưa dịch / máy ghép từ từ điển | Mở `out/ban_dich.json`, dịch các dòng `""`, đọc lại các khoá trong `_can_kiem` rồi xoá danh sách đó, chạy lại `check` |
+| Bảng đo: một vị trí đo đỏ ở mọi cỡ, lệch bằng nhau | Cỡ gốc của khách lệch thông số, hoặc map đo sai cách đo | Nhảy cỡ không sửa cỡ gốc. Xem lại định nghĩa đo trong map; đúng rồi thì báo khách / sửa cỡ gốc trong CAD |
+| Không có file PDF | Chưa cài `fpdf2` hoặc máy không có font Arial/DejaVu | `pip install fpdf2`; Excel vẫn được ghi |

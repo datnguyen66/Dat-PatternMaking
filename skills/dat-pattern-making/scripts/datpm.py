@@ -11,8 +11,12 @@ from that spec. One working folder, one working pattern.
         Grade the working pattern from the customer's spec (every POM gets the spec increment),
         keeping the shape of the base size. The base size is never changed. Re-measures.
   datpm.py rename  rap.dxf [--name-map ten.json]
-        Piece names in Vietnamese without accents, upper case, joined (THANTRUOC), in the working
-        pattern.
+        Piece names in Vietnamese without accents, upper case (THAN TRUOC), written into the working
+        pattern (grade does it by itself; --keep-names keeps the customer's names).
+  datpm.py translate rap.dxf --spec thongso.xlsx
+        Every text of the spec into ban_dich.json, for the Vietnamese translation printed in small
+        letters under each line of the measurement book BANG_DO_<style>.xlsx/.pdf (written by
+        review, check and grade).
   datpm.py inspect rap.dxf | points rap.dxf [--piece X] | spec thongso.xlsx
   datpm.py selftest
 
@@ -22,7 +26,7 @@ BAO_CAO_KIEM_TRA.md/.xlsx, NHAT_KY.md (what was done, when), hinh/ (pictures) an
 datpm_state.json. Every command reads the working pattern when there is one: grade, check and
 rename always go on from the last result. --new starts again from the original file.
 
-Python 3.9+, standard library only. Exit code 1 when the pattern is NOT READY.
+Python 3.9+, standard library (openpyxl for a coloured Excel book and fpdf2 for the PDF when installed). Exit code 1 when the pattern is NOT READY.
 """
 import argparse
 import copy
@@ -34,6 +38,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import book  # noqa: E402
 import checks  # noqa: E402
 import dxfio  # noqa: E402
 import geom  # noqa: E402
@@ -44,6 +49,7 @@ import names  # noqa: E402
 import repair  # noqa: E402
 import report  # noqa: E402
 import specgrade  # noqa: E402
+import translate  # noqa: E402
 import spec as specmod  # noqa: E402
 from model import fmt, norm_unit, show, show_spec, to_mm  # noqa: E402
 
@@ -201,7 +207,7 @@ class Work:
         self.last_write = None
         rows = []
         lmp = os.path.abspath(layer_map) if layer_map else (self.state.get("read") or {}).get("layer_map")
-        if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1 and ps is ps_int:
+        if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1 and not lab.get("sizes"):
             tmp = os.path.join(self.dir, ".datpm_tmp.dxf")
             tmp_rul = os.path.splitext(tmp)[0] + ".rul"
             lm = None
@@ -528,6 +534,7 @@ def write_report(work, a, title, ps, sp, pmap, base, res, issues, intro, section
     sheets.append(("Kiem tra", *issue_rows(issues)))
     sheets.append(("Chi tiet rap", *piece_rows(ps, u)))
     report.write_xlsx(os.path.join(work.dir, REPORT + ".xlsx"), sheets)
+    write_book(work, a, ps, sp, res, base)
     nd = work.sub("hinh")
     for nm in ps.piece_names():
         pcs = sorted(ps.by_name(nm), key=lambda p: 0 if p.size == base else 1 + (sizes.index(p.size) if p.size in sizes else 0))
@@ -535,6 +542,71 @@ def write_report(work, a, title, ps, sp, pmap, base, res, issues, intro, section
     print(md)
     print("Đã ghi: %s/%s.md, %s.xlsx, hinh/" % (work.dir, REPORT, REPORT))
     return md
+
+
+def piece_labels(work, ps, a=None):
+    """Names shown for the pieces: the ones given, else the Vietnamese ones the next grade will write."""
+    lab = {}
+    if not getattr(a, "keep_names", False):
+        lab = dict(names.auto_labels(ps, names.load_glossary(getattr(a, "name_map", None)))[0])
+    lab.update((work.state.get("labels") or {}).get("pieces", {}))
+    return lab
+
+
+def spec_raw(a, sp):
+    if not sp or not getattr(a, "spec", None) or str(a.spec).lower().endswith(".json"):
+        return None
+    try:
+        return specmod.read_rows(a.spec, getattr(a, "sheet", None))[0]
+    except (OSError, ValueError) as e:
+        print("  ! không đọc lại được bảng thông số để in bản gốc: %s" % e)
+        return None
+
+
+def write_book(work, a, ps, sp, res, base):
+    """BANG_DO_<mã>.xlsx/.pdf: customer's table + Vietnamese, the pattern measured at the same
+    positions, grade steps, every sewing line, the seams that sew together."""
+    raw = spec_raw(a, sp)
+    tm_path = os.path.join(work.dir, translate.TM_FILE)
+    tm = None
+    if raw:
+        tm, missing, guessed = translate.prepare(raw, tm_path)
+    u = unit_of(a, sp, None)
+    den = int(getattr(a, "frac", 16) or 16)
+    try:
+        xp, pp, notes, meas, guessed_pairs = book.build(work.dir, work.stem(), ps, sp, raw, res, u, den, base,
+                                                        piece_labels(work, ps, a), tm)
+    except Exception as e:  # noqa: BLE001  the book must never stop the grading
+        print("  ! không ghi được bảng đo: %s" % e)
+        return None
+    print("Đã ghi bảng đo: %s%s" % (xp, " + " + os.path.basename(pp) if pp else ""))
+    for n in notes:
+        print("  ! " + n)
+    if raw:
+        miss = [t for t in translate.cell_texts(raw) if not (tm or {}).get(t)]
+        chk = (tm or {}).get("_can_kiem", [])
+        if miss or chk:
+            print("  Bản dịch: %s (%d ô chưa dịch, %d ô máy ghép cần đọc lại)" % (tm_path, len(miss), len(chk)))
+    return xp
+
+
+def cmd_translate(a):
+    """Put every text of the spec into ban_dich.json for translation; print what is still missing."""
+    work = Work(a)
+    sp = load_spec(a)
+    raw = spec_raw(a, sp)
+    if not raw:
+        raise ValueError("translate needs the customer's spec as .xlsx or .csv (--spec)")
+    path = os.path.join(work.dir, translate.TM_FILE)
+    tm, missing, guessed = translate.prepare(raw, path)
+    print("File dịch: %s" % path)
+    print("Chưa dịch (%d):" % len(missing))
+    for t in missing:
+        print("  - " + t.replace("\n", " "))
+    print("Máy ghép từ từ điển, cần đọc lại (%d):" % len(guessed))
+    for t in guessed:
+        print("  - %s  →  %s" % (t.replace("\n", " "), tm.get(t, "")))
+    return 0 if not missing else 1
 
 
 def verdict_of(res, issues):
@@ -633,6 +705,36 @@ def cmd_spec(a):
     return 1 if any(i["level"] == "FAIL" for i in sp["issues"]) else 0
 
 
+FIXED_MAP = "pom_map_DATPM.json"
+
+
+def load_map_for(work, a, required=False):
+    """The POM map for the pattern being read. After `grade` repaired the base size (points removed),
+    the point numbers of the map were renumbered and kept as pom_map_DATPM.json in the working folder:
+    that one is used whenever the working pattern is read, so every command measures the same points."""
+    if not getattr(a, "map", None):
+        if required:
+            raise ValueError("this command needs the POM map (--map)")
+        return None
+    src = os.path.abspath(a.map)
+    fx = work.state.get("map_fixed") or {}
+    if work.is_working() and fx.get("src") == src and os.path.exists(fx.get("path", "")):
+        if abs(os.path.getmtime(src) - fx.get("src_mtime", 0)) < 1e-3:
+            print("Map đo: %s (số điểm đã đánh lại theo rập đã sửa)" % fx["path"])
+            return measure.load_map(fx["path"])
+        print("  ! map %s đã đổi sau lần nhảy size trước: dùng map mới như bạn viết (số điểm phải theo rập làm việc, "
+              "xem hinh/diem sau khi chạy review)" % a.map)
+    return measure.load_map(a.map)
+
+
+def save_fixed_map(work, a, pmap):
+    path = os.path.join(work.dir, FIXED_MAP)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(pmap, f, ensure_ascii=False, indent=1)
+    work.state["map_fixed"] = {"src": os.path.abspath(a.map), "src_mtime": os.path.getmtime(a.map), "path": path}
+    work.save_state()
+
+
 def measure_all(ps, pmap, sp, a):
     if not (pmap and sp):
         return None
@@ -644,7 +746,7 @@ def cmd_review(a):
     work = Work(a)
     ps = load_pattern(work, a)
     sp = load_spec(a)
-    pmap = measure.load_map(a.map) if a.map else None
+    pmap = load_map_for(work, a)
     order_sizes(ps, sp)
     base = pick_base(ps, sp, a)
     as_base(ps, base)
@@ -690,7 +792,7 @@ def cmd_check(a):
     work = Work(a)
     ps = load_pattern(work, a)
     sp = load_spec(a)
-    pmap = measure.load_map(a.map)
+    pmap = load_map_for(work, a, required=True)
     order_sizes(ps, sp)
     base = pick_base(ps, sp, a)
     as_base(ps, base)
@@ -706,6 +808,32 @@ def cmd_check(a):
     write_report(work, a, "Báo cáo đo rập: %s" % work.stem(), ps, sp, pmap, base, res, issues, intro, [], nxt)
     work.log("check", "đo rập, %s" % ("ĐẠT" if ok else "CHƯA ĐẠT"))
     return 0 if ok else 1
+
+
+def auto_names(work, ps, a, base=None):
+    """Vietnamese names without accents for every piece named in Chinese or English (labels of the
+    output file; the names inside stay the customer's so the POM map keeps working). A name the user
+    gave (--piece-names, rename) is never replaced. Returns notes."""
+    if getattr(a, "keep_names", False):
+        return []
+    lab, notes = names.auto_labels(ps, names.load_glossary(getattr(a, "name_map", None)), base)
+    have = (work.state.get("labels") or {}).get("pieces", {})
+    new = {k: v for k, v in lab.items() if k not in have}
+    taken = set(have.values())
+    for k in list(new):
+        b, i = new[k], 2
+        while new[k] in taken:
+            new[k] = "%s %d" % (b, i)
+            i += 1
+        taken.add(new[k])
+    if new:
+        work.state.setdefault("labels", {}).setdefault("pieces", {}).update(new)
+        work.save_state()
+        print("Tên chi tiết trong file xuất ra (tiếng Việt không dấu): " + ", ".join(
+            "%s → %s" % (names.rescue_mojibake(k), v) for k, v in new.items()))
+    for n in notes:
+        print("  ! " + n)
+    return notes
 
 
 def set_labels(work, a):
@@ -731,7 +859,7 @@ def cmd_grade(a):
     work = Work(a)
     ps = load_pattern(work, a)
     sp = load_spec(a)
-    pmap = measure.load_map(a.map)
+    pmap = load_map_for(work, a, required=True)
     if not sp:
         raise ValueError("grade needs the customer's spec (--spec)")
     order_sizes(ps, sp)
@@ -742,6 +870,7 @@ def cmd_grade(a):
     work.rule_tol = getattr(a, "rule_tol", None)
     use_rul = bool(ps.meta.get("rul")) and len(ps.sizes) > 1 and not a.regrade
     set_labels(work, a)
+    work.name_notes = auto_names(work, ps, a, base)
     fixrows = []
     if use_rul:
         print("Rập có RUL của khách: không tự sửa điểm (số điểm phải giữ như RUL), lỗi rập được báo ở dưới.")
@@ -751,6 +880,7 @@ def cmd_grade(a):
         print("Sửa rập gốc trước khi nhảy (size %s)..." % base)
         ps, rmaps, fixrows = repair.repair_base(ps, base)
         pmap, rnotes = repair.remap_map(pmap, rmaps, ps, base)
+        save_fixed_map(work, a, pmap)
         fixrows = [r for r in fixrows if r["level"] == "FIXED"]
         for r in fixrows:
             print("  ĐÃ SỬA %s: %s" % (r["piece"], r["msg"]))
@@ -950,26 +1080,27 @@ def cmd_rename(a):
         print("Đã ghi tên mới vào %s." % work.pattern_path())
         return 0
     ps = load_pattern(work, a)
-    mapping, notes = names.rename_pieces(ps, names.load_glossary(a.name_map))
-    for n in notes:
-        print("  ! " + n)
-    if not mapping:
-        print("Tên chi tiết đã là chữ không dấu, không cần đổi.")
+    before = dict((work.state.get("labels") or {}).get("pieces", {}))
+    if getattr(a, "again", False):
+        work.state.setdefault("labels", {})["pieces"] = {}
+    auto_names(work, ps, a, ps.sample_size or None)
+    lab = (work.state.get("labels") or {}).get("pieces", {})
+    if lab == before:
+        print("Tên chi tiết đã là tiếng Việt không dấu, không cần đổi.")
         return 0
-    old = work.state.get("names", {})
-    inv = {v: k for k, v in old.items()}
-    for cur, new in mapping.items():
-        orig = inv.get(cur, cur)
-        old[orig] = new
-    work.state["names"] = old
-    for p in ps.pieces:
-        p.extra.pop("original_name", None)
-    rows = [[names.rescue_mojibake(o), n] for o, n in mapping.items()]
-    print(report.md_table(["Tên cũ", "Tên mới"], rows))
-    ps.sample_size = ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
-    work.save_pattern(ps, "rename", "đổi tên %d chi tiết: %s" % (len(rows), ", ".join("%s → %s" % (o, n) for o, n in rows)),
-                      layer_map=getattr(a, "layer_map", None) if not work.is_working() else None)
-    print("Đã đổi tên trong rập làm việc %s (map đo viết bằng tên cũ vẫn dùng được)." % work.pattern_path())
+    rows = [[names.rescue_mojibake(o), n] for o, n in lab.items()]
+    print(report.md_table(["Tên trong file gốc", "Tên trong file xuất ra"], rows))
+    if work.is_working():
+        ps = read_working(work)
+        ps.meta["file"] = work.pattern_path()
+        ps.sample_size = ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+        work.save_pattern(ps, "rename", "đổi tên %d chi tiết: %s" % (len(rows), ", ".join("%s → %s" % (o, n) for o, n in rows)))
+        print("Đã đổi tên trong rập làm việc %s (map đo viết bằng tên gốc vẫn dùng được)." % work.pattern_path())
+    else:
+        ps.sample_size = ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+        work.save_pattern(ps, "rename", "đổi tên %d chi tiết: %s" % (len(rows), ", ".join("%s → %s" % (o, n) for o, n in rows)),
+                          layer_map=getattr(a, "layer_map", None))
+        print("Đã ghi rập làm việc %s với tên mới." % work.pattern_path())
     return 0
 
 
@@ -1037,6 +1168,9 @@ def main(argv=None):
     p.add_argument("--map", required=True)
     p.add_argument("--grade-sizes", help="only these sizes, comma separated (default: every size of the spec)")
     p.add_argument("--force", action="store_true", help="grade even when the check before grading found errors")
+    p.add_argument("--keep-names", action="store_true", help="keep the piece names of the customer's file (default: "
+                   "Vietnamese without accents, THAN TRUOC)")
+    p.add_argument("--name-map", help="JSON glossary for piece names, e.g. {\"领座\": \"Chân cổ\"}")
     p.add_argument("--no-fix", action="store_true", help="do not repair the base size before grading (doubled points, "
                    "hooks, tiny loops, notches on the sew line)")
     p.add_argument("--piece-names", help="names the written file shows, old=new pairs: \"前片#2=前片,前片=LOT TRUOC\"")
@@ -1051,12 +1185,17 @@ def main(argv=None):
     p = sub.add_parser("rename", help="piece names in Vietnamese, no accents, upper case")
     common(p)
     p.add_argument("--name-map", help="JSON glossary, e.g. {\"领座\": \"Chân cổ\"}")
+    p.add_argument("--again", action="store_true", help="name every piece again from the glossary (drops earlier names)")
     p.add_argument("--piece-names", help="give these names exactly, old=new pairs (names of the customer's file): "
                    "\"前片#2=前片,前片=LOT TRUOC\"; no Vietnamese translation then")
     p.add_argument("--size-names", help="size labels the file shows, old=new pairs: \"00=OO\"")
     p.add_argument("--rule-tol", type=float, help="mm (default 0.05): a point gets its own grade rule only when the CAD's "
                    "proportional move would miss it by more than this. 0.3 drops the rules on curve points of a pattern drawn size by size")
     p.set_defaults(fn=cmd_rename)
+    p = sub.add_parser("translate", help="spec texts into ban_dich.json for the Vietnamese translation")
+    common(p)
+    specargs(p, required=True)
+    p.set_defaults(fn=cmd_translate)
     p = sub.add_parser("inspect", help="what is in the file")
     common(p)
     p.set_defaults(fn=cmd_inspect)

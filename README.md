@@ -6,15 +6,20 @@
 
 Skill cho AI agent (Claude Code và các agent đọc được skill) để **kiểm tra rập sản xuất theo bảng thông số khách hàng** và **nhảy size theo thông số**, rồi xuất rập cho sản xuất.
 
-Bạn đưa cho agent file rập DXF của khách và bảng thông số (Excel/CSV). Agent sẽ:
+Bạn đưa cho agent file rập DXF của khách (có hoặc không có RUL) và bảng thông số (Excel/CSV). Agent sẽ:
+- **dịch toàn bộ bảng thông số và ghi chú của khách sang tiếng Việt**, giữ bản tiếng Anh/tiếng Trung, bản dịch chữ nhỏ ngay dưới từng dòng;
+- **đổi tên chi tiết sang tiếng Việt không dấu** (前片 → `THAN TRUOC`, `FRONT LINING` → `LOT TRUOC`);
+- **đo mọi đường may** của từng chi tiết và **khớp đường may** giữa các chi tiết (sườn, vai, cạp, tay – nách: tay lớn hơn nách bao nhiêu);
 - đo **từng điểm đo (POM) ở mọi size**;
 - so với thông số, có tính **dung sai** và **co rút vải**;
 - **đi đường may** (cử động, bấm);
 - chỉ ra **chỗ sai, size nào, lệch bao nhiêu** (inch giữ phân số: `20 1/2`, không đổi thành 20.5);
 - **nhảy size** từ size gốc theo bảng thông số của khách, giữ dáng size gốc;
-- ghi **một rập đầu ra duy nhất** (DXF AAMA/ASTM + RUL, các size lồng nhau) và **báo cáo Excel** so sánh thông số khách với rập.
+- lập **bảng đo rập** ngay dưới bảng thông số của khách, cùng vị trí, cùng thứ tự, mọi cỡ, kèm **bước nhảy**, tô màu chỗ không khớp: `BANG_DO_<mã>.xlsx` + `.pdf`;
+- rập chưa nhảy: lập **bảng nhảy cỡ** theo từng vị trí đo rồi nhảy rập theo bảng đó;
+- ghi **một rập đầu ra duy nhất** (DXF AAMA/ASTM + RUL, các size lồng nhau).
 
-Mọi con số do engine Python tính, agent không bao giờ đo nhẩm. Engine dùng Python 3.9+ thuần, **không cần cài thêm thư viện nào**.
+Mọi con số do engine Python tính, agent không bao giờ đo nhẩm. Engine dùng Python 3.9+ thuần; `openpyxl` (Excel có màu) và `fpdf2` (PDF) là tuỳ chọn: `pip install openpyxl fpdf2`.
 
 ```bash
 python skills/dat-pattern-making/scripts/datpm.py grade rap.dxf --spec thongso.xlsx --map pom_map.json
@@ -39,7 +44,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade rap.dxf --spec thongso.x
 | Xem file rập: chi tiết, size, đơn vị, layer, canh sợi, bấm, đường may | `inspect` | bảng tóm tắt, SVG |
 | Đánh số điểm rập để viết map đo | `points` | danh sách điểm + SVG |
 | Đọc và soát lỗi bảng thông số | `spec` | bảng thông số, cảnh báo |
-| Tự kiểm tra engine | `selftest` | 38 bài test |
+| Tự kiểm tra engine | `selftest` | 42 bài test |
 
 ### Một thư mục, một rập
 
@@ -67,7 +72,7 @@ Khách gửi size gốc + RUL thì `<tên>_DATPM.dxf/.rul` **chính là file c�
 - POLYLINE, LWPOLYLINE (cả cung bulge), LINE, ARC, CIRCLE, SPLINE, TEXT, MTEXT, INSERT/BLOCK.
 - Chữ `Piece Name / Size / Quantity / Material`, điểm nhảy `# n`, file **.RUL**.
 - Đơn vị mm/cm/inch (tự nhận, hoặc chỉ định).
-- Tên chi tiết tiếng Trung (GBK, Big5…, kể cả khi bị lỗi font thành `Ç°Æ¬`) và tiếng Việt có dấu được **tự đổi sang tiếng Việt không dấu, viết hoa, viết liền**: 前片 → `THANTRUOC`, 后片 → `THANSAU`, 袖子 → `TAY`, 领座 → `CHANCO`, `Thân Trước` → `THANTRUOC`. Từ điển hơn 150 thuật ngữ may, bổ sung được bằng `--name-map`. Chỉ đổi tên khi bạn yêu cầu (`rename`).
+- Tên chi tiết tiếng Trung (GBK, Big5…, kể cả khi bị lỗi font thành `Ç°Æ¬`), tiếng Anh và tiếng Việt có dấu được **tự đổi sang tiếng Việt không dấu, viết hoa** khi nhảy size: 前片 → `THAN TRUOC`, 后腰 → `CAP SAU`, 袖子 → `TAY`, `FRONT LINING` → `LOT TRUOC`, `Thân Trước` → `THAN TRUOC`. Lót trùng tên thân thành `LOT …`. Từ điển hơn 150 thuật ngữ may, bổ sung được bằng `--name-map`; `--keep-names` để giữ tên của khách.
 - Bảng thông số **.xlsx, .csv, .tsv, .json**: phân số inch (`12 1/2`, `12½`), dấu phẩy thập phân, dung sai `±1/2`, `+1/-0.5`, hai cột Tol.
 
 ### Kiểm tra
@@ -76,7 +81,8 @@ Khách gửi size gốc + RUL thì `<tên>_DATPM.dxf/.rul` **chính là file c�
 - **Đi đường may**: sườn, vai, đầu tay/vòng nách với cử động theo size, giàng, cạp, cùng số và vị trí bấm.
 - **Mảnh**: tên, size, số lượng, chất liệu, canh sợi, đường viền tự cắt, gai nhọn, đường may ra ngoài đường cắt, đường may từng cạnh, lỗ khoan, đường gập.
 - **Bộ nhảy (nest)**: đủ mảnh và đủ bấm ở mọi size, bước nhảy đều, điểm "đi lùi", đường viền giao nhau, diện tích tăng theo size.
-- **Báo cáo Excel**, sheet `So sanh thong so`: từng POM, từng size, cột Khách / Rập / Lệch; đơn vị theo bảng thông số, inch ghi phân số 1/16.
+- **Bảng đo `BANG_DO_<mã>.xlsx` + `.pdf`**: (1) bảng thông số của khách nguyên bản + bản dịch chữ nhỏ dưới từng dòng, (2) bảng đo rập cùng vị trí mọi cỡ, xanh/vàng/đỏ và chênh lệch chữ nhỏ, (3) bước nhảy khách/rập, sheet khớp đường may, đo mọi đường may, bảng nhảy cỡ, tên chi tiết. Đơn vị theo bảng thông số, inch ghi phân số 1/16.
+- **Báo cáo** `BAO_CAO_KIEM_TRA.md/.xlsx`: kết luận, lỗi, kiểm tra dáng.
 
 ### Nhảy size
 - **Có RUL của khách**: size đạt thông số giữ nguyên từng con số của RUL. Size lệch thì chỉnh ít quy tắc nhất cho tới khi mọi POM và đường may đạt; khi nhiều cách cùng đạt, chọn cách giống bước nhảy các size khác của khách. Báo cáo có bảng **Quy tắc đã chỉnh** (RUL khách → mới). Size có trong bảng thông số mà RUL không có được thêm vào RUL. `--regrade` để bỏ RUL, nhảy lại hoàn toàn theo thông số.
@@ -144,7 +150,10 @@ skills/dat-pattern-making/
     specgrade.py             nhảy size theo bảng thông số, kiểm tra trước và sau khi nhảy
     grade.py                 RUL, kiểm tra bộ nhảy (nest)
     repair.py                dò gai nhọn, vòng tự cắt, điểm trùng (dùng khi kiểm tra trước khi nhảy)
-    names.py                 đổi tên chi tiết sang tiếng Việt không dấu (前片 → THANTRUOC)
+    names.py                 đổi tên chi tiết sang tiếng Việt không dấu (前片 → THAN TRUOC)
+    translate.py             bản dịch bảng thông số (ban_dich.json, từ điển thuật ngữ đo)
+    seamauto.py              đo mọi đường may, tự ghép đường may giữa các chi tiết
+    book.py                  bảng đo BANG_DO_<mã>.xlsx + .pdf
     checks.py                kiểm tra toàn vẹn mảnh
     report.py                Markdown, CSV, XLSX, SVG 1:1
     geom.py, model.py        hình học, mô hình dữ liệu

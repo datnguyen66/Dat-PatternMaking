@@ -35,7 +35,7 @@ Bảng thông số đọc sai cột hoặc dòng: thêm `--spec-sizes S,M,L`, `-
 Xem `hinh/diem/diem_<chi tiết>.svg`: mỗi điểm có số, điểm góc màu đen, Y theo canh sợi. Hoặc:
 
 ```bash
-python scripts/datpm.py points rap.dxf --piece THANTRUOC --turns-only
+python scripts/datpm.py points rap.dxf --piece FRONT --turns-only
 ```
 
 Theo `pom-measuring.md` (đo POM nào trên chi tiết nào) và `pom-map-format.md` (cú pháp). Mỗi POM có `desc`, `dir`, `note` ghi giả định. **Khai báo `seams` cho mọi cặp cạnh may với nhau**, vì khi nhảy size, đường may giữ các chi tiết khớp nhau.

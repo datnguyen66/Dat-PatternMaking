@@ -1,23 +1,44 @@
 ---
 name: dat-pattern-making
-description: Kiểm tra rập sản xuất theo bảng thông số khách hàng và nhảy size (grading) thẳng từ bảng thông số, giữ dáng size gốc. Production pattern QA and spec-driven grading for garment factories. Đọc file rập DXF AAMA/ASTM (Gerber AccuMark, Lectra Modaris, Optitex, CLO3D, Tukatech, Browzwear, Valentina/Seamly2D) kèm RUL, bảng thông số (spec sheet, size chart, POM, tech pack) Excel/CSV, inch phân số hoặc cm; đo từng POM trên rập ở mọi size, so với thông số + dung sai + co rút, đi đường may (seam walking, cử động/ease, bấm/notch), kiểm tra rập trước khi nhảy, nhảy size theo bước nhảy của bảng thông số, đổi tên chi tiết sang tiếng Việt không dấu, xuất MỘT rập làm việc (DXF AAMA + RUL, các size lồng trên một chi tiết) và báo cáo Excel so sánh thông số khách với rập. Dùng khi có: kiểm tra rập, đo rập, nhảy size, grading, DXF, RUL, bảng thông số, thông số thành phẩm, dung sai, co rút, đi đường may, đổi tên chi tiết, rập sản xuất, pattern check, spec check, measurement chart, size set.
+description: Kiểm tra rập sản xuất theo bảng thông số khách hàng và nhảy size (grading) thẳng từ bảng thông số, giữ dáng size gốc. Production pattern QA and spec-driven grading for garment factories. Đọc file rập DXF AAMA/ASTM (Gerber AccuMark, Lectra Modaris, Optitex, CLO3D, Tukatech, Browzwear, Valentina/Seamly2D) kèm RUL, bảng thông số (spec sheet, size chart, POM, tech pack) Excel/CSV, inch phân số hoặc cm; đo từng POM trên rập ở mọi size, so với thông số + dung sai + co rút, đi đường may (seam walking, cử động/ease, bấm/notch), kiểm tra rập trước khi nhảy, nhảy size theo bước nhảy của bảng thông số, dịch toàn bộ bảng thông số và ghi chú của khách sang tiếng Việt (giữ bản gốc, dịch chữ nhỏ ngay dưới từng dòng), đổi tên chi tiết sang tiếng Việt không dấu, đo mọi đường may và khớp đường may giữa các chi tiết (tay – nách, sườn, vai, cạp), lập bảng đo rập cùng vị trí với bảng khách cho mọi cỡ kèm bước nhảy (Excel + PDF), lập bảng nhảy cỡ rồi nhảy rập, xuất MỘT rập làm việc (DXF AAMA + RUL, các size lồng trên một chi tiết). Dùng khi có: dịch bảng thông số, bảng đo rập, khớp rập, kiểm tra rập, đo rập, nhảy size, grading, DXF, RUL, bảng thông số, thông số thành phẩm, dung sai, co rút, đi đường may, đổi tên chi tiết, rập sản xuất, pattern check, spec check, measurement chart, size set.
 ---
 
 # Dat-PatternMaking: kiểm tra rập và nhảy size theo thông số khách hàng
 
-Skill cho thợ rập / bộ phận kỹ thuật nhà máy may. Nhận rập (DXF) và bảng thông số của khách, **đo từng POM trên rập ở mọi size và so với thông số**, **kiểm tra rập trước khi nhảy**, **nhảy size thẳng từ bảng thông số mà giữ dáng size gốc**, **đổi tên chi tiết**, rồi giao **một rập** và **một báo cáo Excel** cho sản xuất.
+Skill cho thợ rập / bộ phận kỹ thuật nhà máy may. Nhận rập (DXF, có hoặc không có RUL) và bảng thông số của khách. Skill dịch bảng thông số, đổi tên chi tiết, đo và khớp mọi đường may, đo mọi vị trí đo ở mọi cỡ, lập bảng đo rập đặt ngay dưới bảng khách để đối chiếu, nhảy cỡ theo bảng nhảy, rồi giao **một rập** (DXF + RUL) và **một bảng đo** (Excel + PDF).
 
-Mọi phép đo và mọi toạ độ đi qua `scripts/datpm.py` (Python 3.9+, chỉ thư viện chuẩn). Trả lời người dùng bằng ngôn ngữ họ dùng (thường là tiếng Việt).
+Mọi phép đo và mọi toạ độ đi qua `scripts/datpm.py` (Python 3.9+; `openpyxl` cho Excel có màu, `fpdf2` cho PDF, thiếu thì vẫn chạy). Trả lời người dùng bằng tiếng Việt.
+
+## Quy trình 8 bước (làm đủ, đúng thứ tự)
+
+| # | Việc | Làm bằng gì | Kết quả |
+|---|---|---|---|
+| 1 | Nhận rập DXF (có/không có RUL) + bảng thông số. **Dịch toàn bộ bảng thông số và mọi ghi chú (comment) của khách sang tiếng Việt**, giữ nguyên bản tiếng Anh / tiếng Trung | `datpm.py translate rap.dxf --spec thongso.xlsx` → **Claude tự dịch** từng dòng trong `out/ban_dich.json` (dòng `""` là chưa dịch, `_can_kiem` là máy ghép từ từ điển, phải đọc lại và sửa) | Bảng khách in nguyên bản, **dòng chữ nhỏ ngay dưới mỗi dòng là bản dịch** |
+| 2 | Kiểm tra rập; tên chi tiết tiếng Trung / tiếng Anh → **tiếng Việt không dấu** | Tự động trong `grade` (`前片` → `THAN TRUOC`, `FRONT LINING` → `LOT TRUOC`); xem hình rồi chỉnh bằng `--piece-names` | File xuất ra chỉ có tên chữ không dấu (Optitex/Modaris không hiện `Ç°Æ¬`) |
+| 3 | **Đo tất cả đường thành phẩm (đường may)** của từng chi tiết | Tự động: `scripts/seamauto.py` cắt đường may tại các góc thành cạnh C1, C2… đo mọi cỡ | Sheet `DO DUONG MAY` |
+| 4 | **Khớp đường may** giữa các chi tiết | `seams` trong map (đáng tin) + máy tự ghép các cạnh dài bằng nhau và đầu tay – hai vòng nách (gợi ý, xem lại trên hình rồi đưa vào map) | Sheet `KHOP DUONG MAY`: hai bên, chênh lệch, "tay lớn hơn nách …" |
+| 5 | **Đo tất cả vị trí đo** (eo, gấu, ngực, tay, nách, dài trước, dài sau, giàng, đùi, gối…) | Map đo `pom_map.json` (Claude viết theo `hinh/diem/`, hỏi người dùng cách đo chưa rõ) | Số đo từng cỡ |
+| 6 | **Bảng đo rập mọi cỡ, ngay sau bảng khách, cùng vị trí, cùng thứ tự**; đánh dấu chỗ không khớp (đỏ/vàng), chênh lệch chữ nhỏ dưới mỗi số; rập 1 cỡ thì 1 cột, rập đã nhảy thì mọi cỡ | Tự động ở `review`, `check`, `grade` | `out/BANG_DO_<mã>.xlsx` + `.pdf`, sheet `THONG SO` mục 1–2 |
+| 7 | **Bước nhảy** của từng vị trí đo (khách so với rập) | Tự động | Sheet `THONG SO` mục 3 |
+| 8 | Rập chưa nhảy: **lập bảng nhảy cỡ** cho từng vị trí và đường đo, **nhảy rập lồng cỡ theo bảng đó**, kiểm tra lại toàn bộ, xuất DXF + RUL | `review` ra sheet `BANG NHAY SIZE` → người dùng đồng ý → `grade` → bảng đo tự làm lại trên rập đã nhảy | `out/<tên>_DATPM.dxf` + `.rul` mở được trong CAD |
+
+Cách làm mỗi lần nhận mã hàng:
+1. `translate`, rồi **Claude dịch hết** `ban_dich.json`. Dịch theo nghĩa nghề may (Waist Band Height = cao cạp, Bottom Sweep = rộng vòng gấu, Rise = đáy). Dịch cả ghi chú, tiêu đề, cột dung sai. Không để dòng nào trống, không để nguyên dòng máy ghép mà chưa đọc lại. Dịch xong thì xoá danh sách `_can_kiem`.
+2. `review` (kèm `--map` nếu đã có): đánh số điểm, kiểm tra rập, ra bảng đo + bảng nhảy cỡ. Chưa có map: viết map (mục dưới), chạy lại.
+3. Gửi người dùng `BANG_DO_<mã>.pdf`/`.xlsx`. Tóm tắt: vị trí đo nào lệch ở cỡ gốc, đường may nào không khớp, tên chi tiết sẽ đặt. **Hỏi có nhảy cỡ không, rồi dừng chờ.**
+4. `grade` khi người dùng đồng ý. Đọc lại báo cáo và bảng đo (mọi cỡ, bước nhảy, khớp đường may). Giao `.dxf` + `.rul` + bảng đo.
 
 ## Các lệnh (chỉ có những lệnh này)
 
 | Việc | Lệnh |
 |---|---|
-| **Bước đầu tiên**: đọc rập + bảng thông số, đánh số điểm, đo, kiểm tra trước khi nhảy. Không sửa gì | `datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json]` |
+| Đưa chữ của bảng thông số vào `ban_dich.json` để dịch; in những ô chưa dịch | `datpm.py translate rap.dxf --spec thongso.xlsx` |
+| **Bước đầu tiên**: đọc rập + bảng thông số, đánh số điểm, đo, kiểm tra trước khi nhảy, ra bảng đo. Không sửa gì | `datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json]` |
 | Đo rập làm việc, so với thông số | `datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json` |
 | **Nhảy size theo bảng thông số của khách** (tự sửa lỗi vẽ của size gốc trước; có RUL của khách: giữ bước nhảy RUL, chỉ chỉnh size lệch) | `datpm.py grade rap.dxf --spec thongso.xlsx --map pom_map.json [--base M] [--regrade] [--rule-tol 0.05] [--no-fix]` |
 | Đặt tên chi tiết / tên size cho file xuất ra (ngay khi nhảy, hoặc sau đó) | `datpm.py grade ... --piece-names "前片#2=前片,前片=LOT TRUOC" --size-names "00=OO"` hoặc `datpm.py rename rap.dxf --piece-names ... --size-names ...` |
-| Đổi tên chi tiết sang tiếng Việt không dấu (前片 → THANTRUOC) | `datpm.py rename rap.dxf [--name-map ten.json]` |
+| Đặt lại tên tiếng Việt không dấu theo từ điển (前片 → THAN TRUOC) | `datpm.py rename rap.dxf [--name-map ten.json] [--again]` |
+| Giữ tên chi tiết của khách (không đổi sang tiếng Việt) | `datpm.py grade ... --keep-names` |
 | Xem file / đánh số điểm / đọc bảng thông số | `datpm.py inspect rap.dxf`, `datpm.py points rap.dxf [--piece X]`, `datpm.py spec thongso.xlsx` |
 | Tự kiểm tra engine | `datpm.py selftest` |
 
@@ -28,7 +49,7 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 - Mọi đầu ra nằm trong **một thư mục**: `--out`, mặc định là thư mục `out` cạnh file rập. **Không tạo thư mục riêng cho từng lệnh.** Khi gọi lệnh, giữ nguyên `--out` (hoặc không ghi để dùng mặc định).
 - Trong đó chỉ có **một rập làm việc**: `<tên rập>_DATPM.dxf` + `<tên rập>_DATPM.rul`. File `.dxf` chứa size gốc, các điểm có số quy tắc; file `.rul` chứa bước nhảy mọi size. **Khi khách gửi size gốc + RUL, rập làm việc chính là file của khách**: DXF giữ nguyên từng byte (chỉ đổi nhãn quy tắc khi phải tách một quy tắc, và tên chi tiết khi `rename`), RUL giữ nguyên tiêu đề, số hiệu quy tắc, cách ghi số, chỉ đổi số của quy tắc cần chỉnh. CAD đọc được file của khách thì đọc được file này. Rập không có RUL thì ghi theo ASTM D6673. Khi mở trong CAD (Optitex, Gerber, Lectra), mỗi rập là **một chi tiết với các size lồng nhau**, như bản gốc. **Không bao giờ tách mỗi size thành một chi tiết riêng.**
 - Mọi lệnh đọc **rập làm việc** nếu đã có. `grade` nhảy tiếp trên rập đó, `check` đo rập đó, `rename` đổi tên trên rập đó (kể cả rập đã nhảy), rồi ghi đè lên cùng file. Muốn làm lại từ file gốc: `--new`. Chỉ đọc file gốc mà không bỏ rập làm việc: `--from-source`.
-- Thư mục còn có: `BAO_CAO_KIEM_TRA.md` và `.xlsx` (báo cáo của lệnh gần nhất), `NHAT_KY.md` (việc gì làm lúc nào), `hinh/` (hình chồng size, hình đánh số điểm), `datpm_state.json`.
+- Thư mục còn có: **`BANG_DO_<mã>.xlsx` và `.pdf`** (bảng đo, xem mục "Bảng đo rập"), `ban_dich.json` (bản dịch bảng thông số), `pom_map_DATPM.json` (map đo đã đánh số lại theo rập đã sửa; `check`/`review`/`grade` tự dùng nó khi đọc rập làm việc), `BAO_CAO_KIEM_TRA.md` và `.xlsx` (báo cáo của lệnh gần nhất), `NHAT_KY.md` (việc gì làm lúc nào), `hinh/` (hình chồng size, hình đánh số điểm), `datpm_state.json`.
 - File rập gốc của khách **không bao giờ bị sửa**.
 
 ## Rập xuất ra phải đúng như hình (bắt buộc, không ngoại lệ)
@@ -73,17 +94,35 @@ Rập của khách hay xuất từ CAD khác thường có lỗi vẽ **không t
 | Dấu bấm trên đường may **có** dấu bấm tương ứng ở đường cắt (dấu đánh điểm may ly) | Giữ nguyên: đó là dấu riêng, không phải lỗi |
 | Hai dấu bấm cùng một chỗ | Bỏ một |
 
-- Không điểm nào dời quá chính lỗi đó (dưới 0,6 mm); dáng rập giữ nguyên. File gốc của khách không bị sửa. Số điểm trong map được đánh số lại tự động (`map: FRONT.CF_WAIST: điểm 151 thành điểm 143`).
+- Không điểm nào dời quá chính lỗi đó (dưới 0,6 mm); dáng rập giữ nguyên. File gốc của khách không bị sửa. Số điểm trong map được đánh số lại tự động (`map: FRONT.CF_WAIST: điểm 151 thành điểm 143`) và lưu thành `out/pom_map_DATPM.json`; mọi lệnh sau đó đọc rập làm việc đều đo bằng map này, nên `check` ra đúng số như `grade`. Sửa `pom_map.json` gốc sau khi nhảy thì lệnh báo và dùng map mới (số điểm phải theo rập làm việc).
 - Lỗi **không tự sửa được** vẫn là LỖI và dừng nhảy size: gai nhọn thật (hai cạnh dài, góc < 8°), vòng tự cắt lớn, dấu bấm nằm giữa chi tiết, thiếu canh sợi. Báo người dùng sửa trong CAD.
 - Rập có **RUL của khách** thì không tự bỏ điểm (số điểm phải khớp quy tắc của khách): lỗi được báo để sửa trong CAD.
 - `--no-fix` tắt bước này (chỉ khi người dùng yêu cầu).
 
 **Người dùng nói "nhảy xong có size mọc ra chi tiết nhỏ / vòng lạ / đường cong gãy":** gần như luôn do lỗi vẽ ở rập gốc (móc nhỏ, điểm trùng) hoặc file xuất ra mất loại điểm góc trên đường may/đường ly. Chạy lại `grade --new` bằng bản này: bước sửa rập bỏ móc và điểm trùng, file xuất ra giữ loại điểm góc/cong như rập gốc. Báo cáo ghi lại từng chỗ đã sửa.
 
-## Đặt tên chi tiết và tên size cho file xuất ra
+## Tên chi tiết tiếng Việt không dấu, tên size
 
-- `--piece-names "前片#2=前片,后片#2=后片,前片=LOT TRUOC,后片=LOT SAU"` và `--size-names "00=OO"` (cho `grade` hoặc `rename`). Viết **tên trong file gốc của khách** bên trái dấu `=`. Các cặp được áp cùng lúc, nên đổi chéo tên (lót và thân) vẫn đúng.
-- Bên trong skill vẫn dùng tên gốc (map đo, bảng thông số dùng tên đó); tên mới chỉ có trong file xuất ra, và được nhớ trong thư mục làm việc cho các lần ghi sau. Hai chi tiết cùng một tên mới thì bị từ chối.
+- `grade` **tự đặt tên tiếng Việt không dấu, viết hoa, cách nhau một dấu cách** cho mọi chi tiết tên tiếng Trung / tiếng Anh: 前片 → `THAN TRUOC`, 后腰 → `CAP SAU`, 袖子 → `TAY`, 左前片 → `THAN TRUOC TRAI`, `Ç°Æ¬` (lỗi bảng mã) → `THAN TRUOC`, `FRONT LINING` → `LOT TRUOC`, `BACK YOKE` → `CAU VAI SAU`. Chữ lạ (mã như `P1`) giữ nguyên. Chữ Trung chưa có trong từ điển: thêm vào file `--name-map` (mẫu `templates/piece-names.example.json`).
+- **Hai chi tiết trùng tên** (lót đặt tên giống thân: 前片 và 前片#2): cái có nhiều đường nội bộ (ly) và lớn hơn giữ tên thân, cái kia thành `LOT …`. Skill in ra cách đặt; **Claude xem hình `hinh/chong_size_*.svg` để xác nhận**, sai thì đặt lại bằng `--piece-names`.
+- `--piece-names "前片#2=THAN TRUOC,前片=LOT TRUOC"` và `--size-names "00=OO"` (cho `grade` hoặc `rename`): bên trái là **tên trong file gốc của khách**. Tên người dùng đặt luôn thắng tên tự đặt. `--keep-names`: giữ tên của khách.
+- Bên trong skill vẫn dùng tên gốc (map đo dùng tên đó); tên tiếng Việt là tên ghi vào file xuất ra và được nhớ cho các lần ghi sau. Hai chi tiết cùng một tên thì bị từ chối.
+
+## Bảng đo rập (`BANG_DO_<mã>.xlsx` + `.pdf`)
+
+Ghi tự động sau mỗi `review`, `check`, `grade` (rập làm việc, mọi cỡ đang có). PDF cần `fpdf2` và font Arial/DejaVu; thiếu thì chỉ có Excel và lệnh báo lý do.
+
+| Sheet / mục | Nội dung |
+|---|---|
+| `THONG SO` mục 1 | Bảng thông số của khách **nguyên bản** (mọi dòng, mọi cột có chữ, cả tiêu đề và ghi chú); **dòng chữ nhỏ ngay dưới mỗi dòng là bản dịch** (`(?)` = máy ghép, chưa đọc lại) |
+| `THONG SO` mục 2 | **Bảng đo rập**: cùng hàng, cùng cột, cùng thứ tự với bảng khách; ô cỡ là số đo trên rập theo đơn vị của khách (inch phân số). Xanh = khớp (≤ dung sai rập), vàng = trong dung sai khách, đỏ = vượt, xám = chưa có cách đo trong map. Dòng chữ nhỏ dưới: bản dịch mô tả và "lệch +1/8" từng cỡ |
+| `THONG SO` mục 3 | **Bước nhảy** giữa hai cỡ liền nhau: dòng Khách, dòng Rập (tô màu như trên) |
+| `KHOP DUONG MAY` | Mỗi đường may: cạnh A, cạnh B, A − B ở mọi cỡ. Đường may trong map (đáng tin) và đường máy tự ghép (gợi ý). Tay – nách ghi "tay lớn hơn nách 3/4" và tô đỏ khi cử động đổi quá 6 mm so với cỡ gốc |
+| `DO DUONG MAY` | Mọi cạnh của đường may (layer 14; không có thì đường cắt) của mọi chi tiết, mọi cỡ, số dấu bấm, bước nhảy |
+| `BANG NHAY SIZE` | Bảng nhảy cỡ theo vị trí đo (cỡ gốc ghi số đo của khách, cỡ khác ghi lượng nhảy so với cỡ gốc). Rập chưa nhảy được nhảy theo bảng này |
+| `CHI TIET` | Tên trong file khách → tên tiếng Việt, số cỡ, số điểm, đo trên đường may hay đường cắt |
+
+Đọc cho người dùng: dòng đỏ ở **mọi cỡ, lệch bằng nhau** là cỡ gốc của khách lệch thông số (hoặc map đo sai): nhảy cỡ không sửa cỡ gốc, báo người dùng. Dòng đỏ chỉ ở vài cỡ, hoặc bước nhảy đỏ, là lỗi nhảy cỡ: không giao, xem mục "Nhảy size".
 
 ## Khi được gọi: chạy `review`, rồi hỏi
 
@@ -142,7 +181,7 @@ Chi tiết nào không có POM hay đường may nào thì giữ nguyên ở m�
 
 ## Đổi tên chi tiết (`rename`)
 
-Tên được đổi sang tiếng Việt không dấu, viết hoa, viết liền: 前片 → `THANTRUOC`, 后片 → `THANSAU`, 袖子 → `TAY`, 左前片 → `THANTRUOCTRAI`, `Thân Trước` → `THANTRUOC`. Tên lỗi bảng mã (`Ç°Æ¬`) được giải mã lại trước. Lệnh đổi tên **trên rập làm việc** (kể cả rập đã nhảy) và ghi đè cùng file. Map viết bằng tên cũ vẫn chạy. Chữ chưa có trong từ điển được báo `no Vietnamese for …`: thêm vào file `--name-map` (mẫu `templates/piece-names.example.json`). Tên chỉ đổi khi chạy `rename`, không tự đổi khi đọc file.
+`rename` đặt tên tiếng Việt không dấu (như `grade`) lên rập làm việc, kể cả rập đã nhảy, và ghi đè cùng file; RUL của khách giữ nguyên. `--again` đặt lại mọi tên theo từ điển (bỏ tên đặt tay trước đó). Map viết bằng tên gốc vẫn chạy.
 
 ## Viết map đo POM (bước quan trọng nhất)
 
@@ -151,12 +190,13 @@ Map (`pom_map.json`) nói **mỗi POM của áo thành phẩm được đo trên
 1. Xem `hinh/diem/diem_<chi tiết>.svg` (hoặc chạy `points`). Hệ trục: **Y theo canh sợi**. Ghi lại số điểm của các điểm mốc.
 2. Đặt tên điểm: `{"vertex": idx}`, `{"rule": "12"}`, `{"extreme": "top-left"}`, `{"notch": k}`, hoặc điểm phụ `along`, `offset`, `intersect`, `between`.
 3. Viết từng POM bằng `terms`: `path` (dọc đường viền), `dist`, `dx`, `dy`, `width`, `height`, `perimeter`, `value`, `pom`. Mỗi term có `factor` (×2 cho mảnh gập vải), `minus`, `line` (`"sew"` mặc định).
-4. Khai báo `dir` (warp/weft) để tính co rút; `spec` nếu mã trong map khác mã trong bảng; `ptol` nếu cần dung sai rập riêng.
+4. Khai báo `dir` (warp/weft) để tính co rút; `spec` nếu mã trong map khác mã trong bảng; `ptol` nếu cần dung sai rập riêng. Hai dòng của khách cùng một mã (dài trước và dài sau cùng ghi `SLF01-54b`): dòng thứ hai đọc là `SLF01-54b#2`, map ghi `"spec": "SLF01-54b#2"`.
 5. Khai báo `seams` cho **mọi cặp cạnh may với nhau** (sườn, vai, tra tay, tra cổ, tra cạp, giàng, đáy). Khi nhảy size, đường may là thứ giữ các chi tiết khớp nhau.
 6. Chạy `review` ở size gốc trước. Một POM lệch đều ở mọi size gần như chắc chắn là **định nghĩa đo sai**, không phải rập sai.
 
 ## Đọc báo cáo
 
+- **Bảng đo `BANG_DO_<mã>.xlsx` / `.pdf`** (mục "Bảng đo rập"): đưa người dùng file này trước tiên.
 - Excel `BAO_CAO_KIEM_TRA.xlsx`:
   - Sheet **So sanh thong so**: mỗi POM một dòng; với mỗi size có 3 cột: thông số khách, đo trên rập, lệch. Cột cuối là kết quả.
   - Sheet **Chi tiet tung size**: mỗi POM × size một dòng, có dung sai và kết quả.

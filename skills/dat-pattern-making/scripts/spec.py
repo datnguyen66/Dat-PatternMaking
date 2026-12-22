@@ -311,7 +311,14 @@ def load(path, unit=None, sizes=None, sheet=None, header_row=None):
         codes[p["code"]] = codes.get(p["code"], 0) + 1
     for c, n in codes.items():
         if n > 1:
-            issues.append({"level": "WARN", "code": c, "msg": "code used by %d rows: rename to keep them apart" % n})
+            issues.append({"level": "WARN", "code": c, "msg": "mã %s dùng cho %d dòng: dòng thứ 2 trở đi đọc là %s#2, %s#3... "
+                                                             "(map đo ghi \"spec\": \"%s#2\")" % (c, n, c, c, c)})
+    seen = {}
+    for p in poms:     # the same code on two rows (CF and CB lengths): kept apart as CODE#2
+        k = seen.get(p["code"], 0) + 1
+        seen[p["code"]] = k
+        if k > 1:
+            p["code"] = "%s#%d" % (p["code"], k)
     spec = {"source": str(path), "unit": u, "unit_note": why, "sizes": [s for _, s in size_cols],
             "header_row": hi + 1, "columns": {header[j]: r for j, r in roles.items()}, "poms": poms,
             "issues": issues, "meta": meta}

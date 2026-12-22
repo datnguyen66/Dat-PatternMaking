@@ -6,15 +6,20 @@
 
 A skill for AI agents (Claude Code and any agent that reads skills) that **checks production patterns against the customer's spec sheet** and **grades them from the spec**, then exports the patterns for production.
 
-Give the agent the customer's DXF pattern and the spec sheet (Excel/CSV). The agent will:
+Give the agent the customer's DXF pattern (with or without RUL) and the spec sheet (Excel/CSV). The agent will:
+- **translate the whole spec sheet and the customer's comments into Vietnamese**, keeping the English/Chinese original, the translation in small letters under each line;
+- **rename the pieces in Vietnamese without accents** (前片 → `THAN TRUOC`, `FRONT LINING` → `LOT TRUOC`);
+- **measure every sewing line** of every piece and **match the seams** between pieces (side, shoulder, waistband, sleeve cap against armhole: by how much the cap is longer);
 - measure **every point of measure (POM) in every size**;
 - compare each value with the spec, taking **tolerance** and **fabric shrinkage** into account;
 - **walk the seams** (ease and notches);
 - report **what is wrong, in which size and by how much** (inch values stay as fractions: `20 1/2`, not 20.5);
 - **grade** from the base size following the customer's spec, keeping the shape of the base size;
-- write **one single output pattern** (AAMA/ASTM DXF + RUL, sizes nested) and an **Excel report** comparing the customer's spec with the pattern.
+- build a **pattern measurement table** right under the customer's table, same positions, same order, every size, with the **grade steps**, mismatches coloured: `BANG_DO_<style>.xlsx` + `.pdf`;
+- for an ungraded pattern: build the **grade table** by measuring position and grade the pattern from it;
+- write **one single output pattern** (AAMA/ASTM DXF + RUL, sizes nested).
 
-Every number comes from the Python engine. The agent never estimates a measurement. The engine is plain Python 3.9+ and **needs no extra library**.
+Every number comes from the Python engine. The agent never estimates a measurement. The engine is plain Python 3.9+; `openpyxl` (coloured Excel) and `fpdf2` (PDF) are optional: `pip install openpyxl fpdf2`.
 
 ```bash
 python skills/dat-pattern-making/scripts/datpm.py grade pattern.dxf --spec spec.xlsx --map pom_map.json
@@ -39,7 +44,7 @@ python skills/dat-pattern-making/scripts/datpm.py grade pattern.dxf --spec spec.
 | Inspect a pattern file: pieces, sizes, unit, layers, grain lines, notches, sew lines | `inspect` | summary, SVG |
 | Number the points of a piece to write the POM map | `points` | point list + SVG |
 | Read and sanity-check the spec sheet | `spec` | spec table, warnings |
-| Test the engine | `selftest` | 38 tests |
+| Test the engine | `selftest` | 42 tests |
 
 ### One folder, one pattern
 
@@ -67,7 +72,7 @@ When the customer sends a base size + RUL, `<name>_DATPM.dxf/.rul` **is the cust
 - POLYLINE, LWPOLYLINE (bulge arcs included), LINE, ARC, CIRCLE, SPLINE, TEXT, MTEXT, INSERT/BLOCK.
 - `Piece Name / Size / Quantity / Material` texts, `# n` grade points, **.RUL** files.
 - mm / cm / inch units (detected or given).
-- Chinese piece names (GBK, Big5…, even when garbled as `Ç°Æ¬`) and Vietnamese names with accents are **renamed to Vietnamese without accents, upper case, in one word**: 前片 → `THANTRUOC` (front), 后片 → `THANSAU` (back), 袖子 → `TAY` (sleeve), 领座 → `CHANCO` (collar stand), `Thân Trước` → `THANTRUOC`. The glossary of 150+ garment terms can be extended with `--name-map`. Pieces are renamed only when you ask (`rename`).
+- Chinese piece names (GBK, Big5…, even when garbled as `Ç°Æ¬`) and Vietnamese names with accents and English names are **renamed to Vietnamese without accents, upper case** when grading: 前片 → `THAN TRUOC` (front), 后腰 → `CAP SAU` (back waistband), 袖子 → `TAY` (sleeve), `FRONT LINING` → `LOT TRUOC`, `Thân Trước` → `THAN TRUOC`. A lining with the same name as the shell becomes `LOT …`. The glossary of 150+ garment terms can be extended with `--name-map`; `--keep-names` keeps the customer's names.
 - Spec sheets in **.xlsx, .csv, .tsv, .json**: inch fractions (`12 1/2`, `12½`), decimal commas, tolerances like `±1/2` or `+1/-0.5`, separate Tol columns.
 
 ### Checks
@@ -146,7 +151,10 @@ skills/dat-pattern-making/
     specgrade.py             grading from the spec, checks before and after grading
     grade.py                 RUL, graded nest checks
     repair.py                finds spikes, loops, duplicate points (pre-grade check)
-    names.py                 piece names to Vietnamese without accents (前片 → THANTRUOC)
+    names.py                 piece names to Vietnamese without accents (前片 → THAN TRUOC)
+    translate.py             translation of the spec sheet (ban_dich.json, measuring glossary)
+    seamauto.py              every sewing line measured, seams matched between pieces
+    book.py                  measurement book BANG_DO_<style>.xlsx + .pdf
     checks.py                piece integrity checks
     report.py                Markdown, CSV, XLSX, 1:1 SVG
     geom.py, model.py        geometry, data model

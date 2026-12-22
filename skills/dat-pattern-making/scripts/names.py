@@ -1,4 +1,4 @@
-"""Piece names in Vietnamese, without accents, upper case, in one word: 前片 -> THANTRUOC.
+"""Piece names in Vietnamese, without accents, upper case, words kept apart: 前片 -> THAN TRUOC.
 
 Pattern files made on a Chinese Windows (Optitex, ET, Richpeace, Boke...) name the pieces in
 Chinese. Read with the wrong code page they show as 'Ç°Æ¬'. Here:
@@ -7,8 +7,11 @@ Chinese. Read with the wrong code page they show as 'Ç°Æ¬'. Here:
      traditional characters), longest term first; Chinese puts the modifier first (前片 = front
      piece) and Vietnamese after (thân trước), so modifiers are moved behind the noun,
   3. Vietnamese with accents ('Thân Trước') loses its accents,
-  4. the result is upper case, letters and digits only: THANTRUOC.
-Names already in plain ASCII (FRONT, BACK) are left as they are, so existing POM maps keep working.
+  4. English names are translated too (FRONT LINING -> LOT TRUOC); words the glossary does not know
+     (codes such as P1) are kept,
+  5. the result is upper case, letters and digits, one space between words: THAN TRUOC.
+Inside the skill the customer's names stay (POM maps use them): the Vietnamese name is the label
+written into the output file (datpm.py relabel).
 A user glossary (JSON {"领座": "Chân cổ"}) is added on top of the built-in one.
 """
 import json
@@ -76,7 +79,73 @@ def strip_accents(s):
 
 
 def ascii_upper(s):
-    return re.sub(r"[^A-Z0-9]", "", strip_accents(s).upper())
+    """Upper case, no accents, letters and digits, ONE space between words: 'Thân trước' -> 'THAN TRUOC'."""
+    return " ".join(re.sub(r"[^A-Z0-9]+", " ", strip_accents(s).upper()).split())
+
+
+# English piece names. Whole phrases first; single words: nouns and modifiers (modifiers go after the
+# noun in Vietnamese: FRONT LINING -> LOT TRUOC)
+EN_TERMS = {
+    "WAIST BAND": "Cạp", "WAISTBAND": "Cạp", "WB": "Cạp", "CUFF": "Măng sét", "COLLAR STAND": "Chân cổ",
+    "COLLAR BAND": "Chân cổ", "UNDER COLLAR": "Lá cổ trong", "TOP COLLAR": "Lá cổ ngoài", "COLLAR": "Lá cổ",
+    "NECK BAND": "Bo cổ", "NECKBAND": "Bo cổ", "NECK BINDING": "Viền cổ", "BINDING": "Viền", "RIB": "Bo",
+    "HOOD": "Mũ", "SLEEVE": "Tay", "SLV": "Tay", "YOKE": "Cầu vai", "POCKET BAG": "Lót túi", "POCKETING": "Lót túi",
+    "POCKET FACING": "Đáp túi", "POCKET": "Túi", "PKT": "Túi", "FLAP": "Nắp túi", "WELT": "Viền túi",
+    "PLACKET": "Nẹp", "FACING": "Nẹp", "FLY": "Đáp khoá", "ZIPPER GUARD": "Đáp khoá", "BELT LOOP": "Đỉa",
+    "LOOP": "Đỉa", "BELT": "Đai", "GUSSET": "Đáp đáy", "CROTCH": "Đáy", "LINING": "Lót", "LINER": "Lót",
+    "FUSING": "Mex", "INTERLINING": "Mex", "SKIRT": "Váy", "PANT": "Quần", "PANTS": "Quần", "SHORTS": "Quần short",
+    "BODY": "Thân", "PANEL": "Thân", "FRONT": "Thân trước", "BACK": "Thân sau", "SIDE PANEL": "Sườn",
+    "STRAP": "Dây", "TIE": "Dây nơ", "RUFFLE": "Bèo", "FRILL": "Bèo", "PEPLUM": "Bèo", "TAB": "Đỉa",
+    "BIAS": "Viền xéo", "LEG": "Ống", "HEM": "Lai", "BAND": "Bo",
+}
+EN_MODS = {
+    "FRONT": "Trước", "FRT": "Trước", "FR": "Trước", "BACK": "Sau", "BK": "Sau", "UPPER": "Trên", "TOP": "Trên",
+    "LOWER": "Dưới", "BOTTOM": "Dưới", "UNDER": "Dưới", "INNER": "Trong", "INSIDE": "Trong", "OUTER": "Ngoài",
+    "OUTSIDE": "Ngoài", "CENTER": "Giữa", "CENTRE": "Giữa", "MID": "Giữa", "SIDE": "Sườn", "BIG": "Lớn",
+    "SMALL": "Nhỏ", "CF": "Giữa trước", "CB": "Giữa sau", "LEFT": "Trái", "LT": "Trái", "RIGHT": "Phải", "RT": "Phải",
+}
+EN_SIDE = {"LEFT", "LT", "RIGHT", "RT"}
+
+
+def translate_english(name):
+    """'FRONT LINING' -> ('LOT TRUOC', True); a name with no known word -> (name, False)."""
+    words = re.sub(r"[^A-Za-z0-9]+", " ", name).upper().split()
+    if not words:
+        return name, False
+    nouns, mods, sides, known = [], [], [], 0
+    i = 0
+    while i < len(words):
+        hit = None
+        for n in (3, 2):
+            if i + n <= len(words) and " ".join(words[i:i + n]) in EN_TERMS:
+                hit = " ".join(words[i:i + n])
+                break
+        w = words[i]
+        if hit:
+            nouns.append(EN_TERMS[hit])
+            known += 1
+            i += len(hit.split())
+            continue
+        if w in EN_MODS and (w not in EN_TERMS or any(x in EN_TERMS and x not in EN_MODS for x in words if x != w)):
+            (sides if w in EN_SIDE else mods).append(EN_MODS[w])
+            known += 1
+        elif w in EN_TERMS:
+            nouns.append(EN_TERMS[w])
+            known += 1
+        else:
+            nouns.append(w)
+        i += 1
+    if not known:
+        return name, False
+    if not nouns and mods:
+        nouns = ["Thân " + mods[0].lower()]
+        mods = mods[1:]
+    # 'Thân trước' + mod 'Trước' twice is not wanted
+    out = []
+    for x in nouns + mods + sides:
+        if not out or ascii_upper(x) not in ascii_upper(" ".join(out)).split(" ")[-1:]:
+            out.append(x)
+    return ascii_upper(" ".join(out)), True
 
 
 def is_cjk(ch):
@@ -148,7 +217,7 @@ def translate(name, glossary=None):
         nouns, mods = mods[:1], mods[1:]
         if nouns == ["Giữa"]:
             nouns = ["Thân giữa"]
-    out = ascii_upper("".join(nouns + mods + sides))
+    out = ascii_upper(" ".join(nouns + mods + sides))
     return out, unknown
 
 
@@ -156,7 +225,8 @@ def vietnamese_name(name, glossary=None):
     """(new name, note or None). ASCII names are kept as they are."""
     fixed = rescue_mojibake(name)
     if all(ord(ch) < 128 for ch in fixed):
-        return name, None
+        out, known = translate_english(fixed)
+        return (out if known else name), None
     if not any(is_cjk(ch) for ch in fixed):
         return ascii_upper(fixed) or name, None     # Vietnamese with accents
     out, unknown = translate(fixed, glossary)
@@ -184,13 +254,13 @@ def rename_pieces(ps, glossary=None):
         if note:
             notes.append(note)
         if not new:
-            new = "CHITIET"
+            new = "CHI TIET"
         if new == old:
             used[new] = old
             continue
         base, k = new, 2
         while new in used and used[new] != old:
-            new = "%s%d" % (base, k)
+            new = "%s %d" % (base, k)
             k += 1
         used[new] = old
         mapping[old] = new
@@ -199,3 +269,52 @@ def rename_pieces(ps, glossary=None):
             p.extra.setdefault("original_name", rescue_mojibake(p.name))
             p.name = mapping[p.name]
     return mapping, notes
+
+
+def _area(p):
+    try:
+        return abs(p.area())
+    except Exception:
+        return 0.0
+
+
+def auto_labels(ps, glossary=None, base=None):
+    """{name in the file: Vietnamese name} for the output file, the pattern itself unchanged.
+
+    Two blocks with the same name ('前片' and '前片#2', the skill keeps both): the one with the most
+    internal lines and the largest area keeps the name, the others are taken as the lining
+    ('LOT TRUOC') when nothing says otherwise; the report asks to check it on the picture.
+    Returns (labels, notes)."""
+    labels, notes, used = {}, [], {}
+    groups = {}
+    for nm in ps.piece_names():
+        groups.setdefault(re.sub(r"#\d+$", "", nm), []).append(nm)
+    for root, members in groups.items():
+        new, note = vietnamese_name(root, glossary)
+        if note:
+            notes.append(note)
+        new = new or "CHI TIET"
+        if len(members) > 1:
+            def weight(nm):
+                ps_ = [p for p in ps.pieces if p.name == nm and (base is None or p.size == base)] or ps.by_name(nm)
+                p = ps_[0]
+                return (len(p.internal), _area(p))
+            order = sorted(members, key=weight, reverse=True)
+            names_ = {order[0]: new}
+            for k, nm in enumerate(order[1:]):
+                core = new[4:] if new.startswith("LOT ") else new
+                body = core.replace("THAN ", "", 1) if core.startswith("THAN ") else core
+                names_[nm] = "LOT " + body if k == 0 else "LOT %s %d" % (body, k + 1)
+            notes.append("%s: %d chi tiết trùng tên, đặt %s: kiểm tra trên hình, sai thì đặt lại bằng --piece-names" % (
+                rescue_mojibake(root), len(members), ", ".join("%s = %s" % (m, names_[m]) for m in order)))
+        else:
+            names_ = {members[0]: new}
+        for nm, v in names_.items():
+            b, k = v, 2
+            while v in used and used[v] != nm:
+                v = "%s %d" % (b, k)
+                k += 1
+            used[v] = nm
+            if v != nm:
+                labels[nm] = v
+    return labels, notes
