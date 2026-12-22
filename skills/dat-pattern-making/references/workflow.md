@@ -65,7 +65,7 @@ Chỉ chạy khi người dùng đồng ý. Lệnh:
 - dừng nếu kiểm tra trước khi nhảy còn LỖI (`--force` chỉ khi người dùng nói rõ);
 - có RUL của khách: **giữ bước nhảy RUL**, size nào lệch thông số mới chỉnh, chỉnh ít quy tắc nhất; bảng "Quy tắc đã chỉnh" chỉ ra quy tắc nào của khách sai (`--regrade` để nhảy lại hoàn toàn theo thông số);
 - không có RUL: nhảy mọi size của bảng thông số từ size gốc (hoặc `--grade-sizes S,L,XL`), giữ dáng size gốc;
-- ghi rập làm việc `<tên>_DATPM.dxf` + `.rul` (ghi đè nếu đã có; có RUL khách thì chính là file của khách, chỉ đổi số trong RUL), quy tắc ở mọi điểm (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may);
+- ghi rập làm việc `<tên>_DATPM.dxf` + `.rul` (ghi đè nếu đã có; có RUL khách thì chính là file của khách, chỉ đổi số trong RUL), quy tắc chỉ ở điểm cần (góc đường cắt, hai đầu đường nội bộ, lỗ khoan, điểm mà CAD dời tỷ lệ sẽ lệch); điểm cong không có quy tắc;
 - **đọc lại chính file đó như CAD dựng các size, so từng điểm mọi size** với rập đã tính (nhật ký ghi "đọc lại khớp từng điểm mọi size, lệch lớn nhất … mm"; không khớp là LỖI), rồi đo mọi size;
 - từ chối ghi rập mất nhảy size (chỉ còn size gốc, hoặc mọi size bằng size gốc): `GradingLost`;
 - ghi báo cáo có các mục: kiểm tra trước khi nhảy, bảng size × chi tiết (số vòng lặp, góc đổi nhiều nhất, POM chưa đạt), kiểm tra dáng, so sánh thông số.

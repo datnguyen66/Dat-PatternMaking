@@ -1049,14 +1049,83 @@ def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None,
 
 
 # ---------------------------------------------------------------- graded output (sizes nested, never split)
-def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like_rul=None):
-    """Write a graded pattern the way CAD systems exchange it: ONLY the base size, with a grade rule
-    number on every point, plus an ASTM .RUL table next to it (same name). The CAD system reads it
-    back as ONE piece per pattern with every size nested on it, as in the customer's original file.
-    A single-size set is written as it is.
+RULE_TOL_MM = 0.05      # a point gets a rule of its own only when the CAD's proportional
+                        # interpolation would put it further than this from where it must be
 
-    Returns (rul path or None, [messages for pieces that cannot be written with rules]).
-    """
+
+def corner_keys(pts, turn=None):
+    """Corners of an outline: the file's turn points, else vertices sharper than 165 degrees."""
+    t = sorted(k for k in (turn or []) if 0 <= k < len(pts))
+    if len(t) >= 2:
+        return t
+    return [k for k in range(len(pts)) if geom.angle_at(pts, k) < 165]
+
+
+def fewest_keys(pts, vals, sizes, init=(), closed=True, tol=RULE_TOL_MM):
+    """The fewest vertices of a line that need a rule so that every other vertex, moved in
+    proportion to its arc length between its ruled neighbours (how every CAD system grades a point
+    without a rule), lands within tol of where it must be in every size.
+
+    vals: {vertex: {size: (dx, dy)}}. init: vertices that always get a rule (corners, line ends).
+    A straight line or a curve that keeps its shape needs no rule between its corners."""
+    n = len(pts)
+    if n == 0:
+        return set()
+    keys = {k for k in init if 0 <= k < n}
+    if not closed:
+        keys |= {0, n - 1}
+    if not keys:
+        keys = {0}
+    cum = geom.cumulative(pts, closed)
+    total = cum[n] if closed else cum[-1]
+    while True:
+        ks = sorted(keys)
+        pairs = list(zip(ks, ks[1:] + ([ks[0]] if closed else [])))
+        add = []
+        for a, b in pairs:
+            if closed:
+                span = (cum[b] - cum[a]) % total or total
+                idx, i = [], (a + 1) % n
+                while i != b:
+                    idx.append(i)
+                    i = (i + 1) % n
+            else:
+                span = cum[b] - cum[a]
+                idx = list(range(a + 1, b))
+            worst, at = tol, None
+            for i in idx:
+                t = (((cum[i] - cum[a]) % total) if closed else (cum[i] - cum[a])) / span if span > 1e-9 else 0.0
+                for sz in sizes:
+                    va, vb, vi = vals[a][sz], vals[b][sz], vals[i][sz]
+                    e = math.hypot(va[0] + (vb[0] - va[0]) * t - vi[0], va[1] + (vb[1] - va[1]) * t - vi[1])
+                    if e > worst:
+                        worst, at = e, i
+            if at is not None:
+                add.append(at)
+        if not add:
+            return keys
+        keys |= set(add)
+
+
+def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like_rul=None, rule_tol=None):
+    """Write a graded pattern the way CAD systems exchange it: ONLY the base size, grade rule numbers
+    at the points that need one, plus an ASTM .RUL table next to it (same name). The CAD system reads
+    it back as ONE piece per pattern with every size nested on it. A single-size set is written as it is.
+
+    A rule goes ONLY where the CAD cannot work the point out by itself: the corners (turn points)
+    of the outline, the ends and corners of internal lines, drill holes, and any other point whose
+    move is not the proportional one between its ruled neighbours (beyond RULE_TOL_MM). Curve points,
+    points along straight lines and notches that stay in proportion get NO rule, so the CAD shows
+    them as ordinary curve points (no square on every point, no slow pattern). Points that move the
+    same in every size share ONE rule number.
+
+    rule_tol (mm, default RULE_TOL_MM): how far the CAD's proportional move may put a point
+    without a rule. Raise it (0.3) only for a pattern drawn size by size, to drop the rules on its
+    curve points; the report is always measured on the file read back.
+
+    Returns (rul path or None, [messages for pieces that cannot be written with rules])."""
+    import grade as _g      # here: grade imports this module
+    tol = RULE_TOL_MM if rule_tol is None else max(float(rule_tol), 0.005)
     sizes = list(ps.sizes or sort_sizes(list({p.size for p in ps.pieces})))
     if len(sizes) <= 1:
         write_pattern(ps, path, unit=unit, style=style, encoding=encoding)
@@ -1068,7 +1137,17 @@ def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like
     out.style, out.sample_size, out.sizes = ps.style, base, [base]
     out.encoding = getattr(ps, "encoding", None)
     out.grade_table = getattr(ps, "grade_table", None) or "DATPM"
-    rules, fails, rid = {}, [], 0
+    rules, fails = {}, []
+    by_value = {}           # rounded deltas of every size -> rule number (one number per movement)
+
+    def rule_for(vals):
+        key = tuple((round(vals[s][0], 3) + 0.0, round(vals[s][1], 3) + 0.0) for s in sizes)
+        if key not in by_value:
+            rid = str(len(by_value) + 1)
+            by_value[key] = rid
+            rules[rid] = {s: vals[s] for s in sizes}
+        return by_value[key]
+    zero = {s: (0.0, 0.0) for s in sizes}
     for name in ps.piece_names():
         b = ps.get(name, base)
         if b is None:
@@ -1080,65 +1159,66 @@ def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like
         q.notches = [dict(n) for n in b.notches]
         for n in q.notches:
             n.pop("rule", None)
-        bad = [s for s in sizes if ps.get(name, s) is not None and len(ps.get(name, s).boundary) != len(b.boundary)]
-        missing = [s for s in sizes if ps.get(name, s) is None]
+        per = {s: ps.get(name, s) for s in sizes}
+        bad = [s for s in sizes if per[s] is not None and len(per[s].boundary) != len(b.boundary)]
+        missing = [s for s in sizes if per[s] is None]
         if bad:
             fails.append("%s: sizes %s have a different number of points than the base %s, so they cannot be "
                          "written as grade rules; only the base size was written for this piece. Fix the point "
                          "count in the CAD system" % (name, ", ".join(bad), base))
-        elif missing:
+            out.pieces.append(q)
+            continue
+        if missing:
             fails.append("%s: sizes %s are missing; they are graded 0 (same as the base)" % (name, ", ".join(missing)))
-        if not bad:
-            for k in range(len(b.boundary)):
-                rid += 1
-                q.grade[k] = str(rid)
-                rules[str(rid)] = {}
-                for s in sizes:
-                    p = ps.get(name, s)
-                    rules[str(rid)][s] = ((p.boundary[k][0] - b.boundary[k][0], p.boundary[k][1] - b.boundary[k][1])
-                                          if p is not None else (0.0, 0.0))
-            same_delta = lambda r, vals: all(math.hypot(rules[r][s][0] - vals[s][0], rules[r][s][1] - vals[s][1]) <= 0.005 for s in sizes)
-            placed = {}             # place -> rules already standing there (outline vertices first)
-            for k, pt in enumerate(b.boundary):
-                placed.setdefault((round(pt[0], 2), round(pt[1], 2)), []).append((pt, q.grade[k]))
-
-            def own_rule(pt, vals):
-                """Points standing at one place that move the same way get the SAME rule number: two
-                labels at one place with different numbers is what makes a CAD system hang the wrong
-                rule on a point (stretched corners, internal lines fanning out)."""
-                nonlocal rid
-                at = placed.setdefault((round(pt[0], 2), round(pt[1], 2)), [])
-                for p0, r in at:
-                    if geom.dist(p0, pt) <= 0.01 and same_delta(r, vals):
-                        return r
-                rid += 1
-                rules[str(rid)] = vals
-                at.append((pt, str(rid)))
-                return str(rid)
-            # notches: own rule when every size has the same notches, else the CAD keeps them on the line
-            if all(ps.get(name, s) is None or len(ps.get(name, s).notches) == len(b.notches) for s in sizes):
-                for j, n in enumerate(q.notches):
-                    vals = {}
-                    for s in sizes:
-                        p = ps.get(name, s)
-                        pt = p.notches[j]["pt"] if p is not None else b.notches[j]["pt"]
-                        vals[s] = (pt[0] - b.notches[j]["pt"][0], pt[1] - b.notches[j]["pt"][1])
-                    n["rule"] = own_rule(n["pt"], vals)
-            # internal lines, drill holes, sew lines: a rule on EVERY point, so the CAD system moves them
-            # exactly as the report shows (without one, each CAD guesses, and lines fan out)
-            q.xgrade = {}
-            shape = lambda p: [len(l) for l in p.internal] + [-1] + [len(p.drills)] + [-1] + [len(l) for l in p.sew]
-            if all(ps.get(name, s) is None or shape(ps.get(name, s)) == shape(b) for s in sizes):
-                for key, pt in b.xpoints():
-                    vals = {}
-                    for s in sizes:
-                        p = ps.get(name, s)
-                        pt2 = p.xget(key) if p is not None else pt
-                        vals[s] = (pt2[0] - pt[0], pt2[1] - pt[1])
-                    q.xgrade[key] = own_rule(pt, vals)
+        dv = lambda p0, p1: (p1[0] - p0[0], p1[1] - p0[1])
+        # ---- outline: corners always, other points only where proportion is not enough
+        vd = {k: {s: (dv(b.boundary[k], per[s].boundary[k]) if per[s] is not None else (0.0, 0.0)) for s in sizes}
+              for k in range(len(b.boundary))}
+        keys = fewest_keys(b.boundary, vd, sizes, corner_keys(b.boundary, b.turn), closed=True, tol=tol)
+        for k in sorted(keys):
+            q.grade[k] = rule_for(vd[k])
+        # what the CAD builds from those rules, size by size (notches and free points follow it)
+        dl = {s: _g.interpolate_deltas(b.boundary, {k: vd[k][s] for k in keys}) for s in sizes}
+        # ---- notches: in proportion along the line unless they move otherwise
+        if all(per[s] is None or len(per[s].notches) == len(b.notches) for s in sizes):
+            for j, n in enumerate(q.notches):
+                vals = {s: (dv(b.notches[j]["pt"], per[s].notches[j]["pt"]) if per[s] is not None else (0.0, 0.0)) for s in sizes}
+                ss = b.notches[j].get("s")
+                if ss is None:
+                    ss = geom.project(b.boundary, b.notches[j]["pt"])[0]
+                if any(math.hypot(*geom.sub(vals[s], _g.delta_at_s(b.boundary, dl[s], ss))) > tol for s in sizes):
+                    n["rule"] = rule_for(vals)
+        # ---- internal lines, drill holes, sew lines
+        shape = lambda p: [len(l) for l in p.internal] + [-1] + [len(p.drills)] + [-1] + [len(l) for l in p.sew]
+        if not all(per[s] is None or shape(per[s]) == shape(b) for s in sizes):
+            fails.append("%s: the internal lines / drill holes / sew lines do not have the same points in every "
+                         "size; they were written without rules (the CAD system will move them its own way)" % name)
+            out.pieces.append(q)
+            continue
+        xv = {}
+        for key, pt in b.xpoints():
+            xv[key] = {s: (dv(pt, per[s].xget(key)) if per[s] is not None else (0.0, 0.0)) for s in sizes}
+        for L, line in enumerate(b.internal):
+            vals = {V: xv["i:%d:%d" % (L, V)] for V in range(len(line))}
+            init = [0, len(line) - 1] + ([k for k in range(1, len(line) - 1) if geom.angle_at(line, k) < 165] if len(line) > 2 else [])
+            for V in sorted(fewest_keys(line, vals, sizes, init, closed=False, tol=tol)):
+                q.xgrade["i:%d:%d" % (L, V)] = rule_for(vals[V])
+        for I in range(len(b.drills)):
+            q.xgrade["d:%d" % I] = rule_for(xv["d:%d" % I])
+        for L, (line, cl) in enumerate(zip(b.sew, b.sew_closed or [True] * len(b.sew))):
+            vals = {V: xv["s:%d:%d" % (L, V)] for V in range(len(line))}
+            closed = bool(cl) and len(line) >= 3
+            if closed:
+                # the sew corners facing the ruled cut corners, then whatever proportion misses
+                init = set()
+                for k in keys:
+                    cp = geom.corresponding_point(b.boundary, line, k)
+                    init.add(min(range(len(line)), key=lambda i: geom.dist(line[i], cp)))
+                init |= set(corner_keys(line))
             else:
-                fails.append("%s: the internal lines / drill holes / sew lines do not have the same points in every "
-                             "size; they were written without rules (the CAD system will move them its own way)" % name)
+                init = [0, len(line) - 1] + [k for k in range(1, len(line) - 1) if geom.angle_at(line, k) < 165]
+            for V in sorted(fewest_keys(line, vals, sizes, init, closed=closed, tol=tol)):
+                q.xgrade["s:%d:%d" % (L, V)] = rule_for(vals[V])
         out.pieces.append(q)
     if like_rul:
         # the customer's own RUL decides the unit of BOTH files and how the table is written: a CAD

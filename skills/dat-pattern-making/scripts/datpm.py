@@ -131,7 +131,8 @@ class Work:
         the same DXF (geometry, layers, texts untouched; only rule labels and piece names change) and
         the same RUL (header, rule numbers, number format), only the changed rule values rewritten.
         So the CAD system that wrote the customer's file reads ours the same way. Otherwise: base size
-        with a rule on EVERY point (outline, notches, internal lines, drills, sew lines) + an ASTM .rul.
+        with a rule ONLY where the CAD needs one (corners, line ends, drills, points that do not move in
+        proportion; dxfio.write_graded) + an ASTM .rul. Never a rule on every point.
 
         Two guards, never skipped:
         - grading is never thrown away: a graded pattern is never written as one size, or with every
@@ -166,7 +167,7 @@ class Work:
                 worst, probs = self.verify(ps, tmp, rd)
                 if probs:
                     print("  ! file theo định dạng của khách không dựng lại đúng từng điểm (lệch tới %.2f mm): "
-                          "ghi theo định dạng ASTM, quy tắc trên mọi điểm" % worst)
+                          "ghi theo định dạng ASTM (quy tắc ở điểm góc và điểm cần)" % worst)
                     for m in probs[:5]:
                         print("    - " + m)
                     res = None
@@ -191,7 +192,8 @@ class Work:
         # read as mm by some systems and as cm by others, which makes sizes grade 10 times too far)
         like = self.source_rul() if len(ps.sizes) > 1 else None
         ou = getattr(self, "out_units", None) or "in"
-        rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size, like_rul=like)
+        rul, fails = dxfio.write_graded(ps, path, unit=ou, base=ps.sample_size, like_rul=like,
+                                         rule_tol=getattr(self, "rule_tol", None))
         if not rul:   # one size only: no rule table, remove an old one
             old = os.path.splitext(path)[0] + ".rul"
             if os.path.exists(old):
@@ -224,7 +226,8 @@ class Work:
             return float("inf"), ["the written file cannot be read back: %s" % e]
         if len(ps.sizes) <= 1:
             back.sizes = [str(s) for s in back.sizes]
-        return grade.verify_roundtrip(ps, back, tol=VERIFY_MM)
+        rt = getattr(self, "rule_tol", None)
+        return grade.verify_roundtrip(ps, back, tol=max(VERIFY_MM, (rt or 0) + 0.1))
 
     def sub(self, name):
         d = os.path.join(self.dir, name)
@@ -665,6 +668,7 @@ def cmd_grade(a):
     as_base(ps, base)
     sizes = [s.strip() for s in a.grade_sizes.split(",")] if a.grade_sizes else list(sp["sizes"])
     work.out_units = getattr(a, "out_units", None)
+    work.rule_tol = getattr(a, "rule_tol", None)
     use_rul = bool(ps.meta.get("rul")) and len(ps.sizes) > 1 and not a.regrade
     print("Kiểm tra trước khi nhảy size (size gốc %s)..." % base)
     pre = specgrade.precheck(ps, pmap, sp, base)
@@ -717,8 +721,8 @@ def cmd_grade(a):
                      "phải tách và tên chi tiết khi đổi tên); RUL giữ nguyên tiêu đề, số hiệu quy tắc, cách ghi số. CAD đọc được file "
                      "của khách thì đọc được file này."]
     elif lw.get("mode") == "astm":
-        rul_body += ["", "Ghi theo định dạng ASTM D6673: size gốc + quy tắc nhảy ở **mọi điểm** (đường cắt, bấm, đường nội bộ, "
-                     "lỗ khoan, đường may) + `.rul`. Khi import vào CAD nhớ để file `.rul` cùng tên cùng thư mục; nếu CAD chỉ hiện "
+        rul_body += ["", "Ghi theo định dạng ASTM D6673: size gốc + quy tắc nhảy **chỉ ở điểm cần** (góc đường cắt, hai đầu đường nội bộ, "
+                     "lỗ khoan, điểm mà CAD dời tỷ lệ sẽ lệch); điểm cong không có quy tắc, CAD tự dời tỷ lệ + `.rul`. Khi import vào CAD nhớ để file `.rul` cùng tên cùng thư mục; nếu CAD chỉ hiện "
                      "size gốc thì CAD chưa đọc file `.rul`."]
     if lw:
         rul_body += ["", ("**Đã đọc lại file vừa xuất** (như CAD dựng các size từ DXF + RUL) và so từng điểm của mọi size với hình "
@@ -830,6 +834,7 @@ def rul_section(cust, out, info, base, a):
 def cmd_rename(a):
     """Piece names in Vietnamese without accents, in the working pattern."""
     work = Work(a)
+    work.rule_tol = getattr(a, "rule_tol", None)
     ps = load_pattern(work, a)
     mapping, notes = names.rename_pieces(ps, names.load_glossary(a.name_map))
     for n in notes:
@@ -922,10 +927,14 @@ def main(argv=None):
                    "from the spec only (default: keep the RUL steps, correct only the sizes that miss the spec)")
     p.add_argument("--out-units", choices=["in", "mm"], help="unit of the written DXF + RUL when the customer sent no RUL "
                    "(default: in, read the same way by every CAD; with the customer's RUL its unit is always used)")
+    p.add_argument("--rule-tol", type=float, help="mm (default 0.05): a point gets its own grade rule only when the CAD's "
+                   "proportional move would miss it by more than this. 0.3 drops the rules on curve points of a pattern drawn size by size")
     p.set_defaults(fn=cmd_grade)
     p = sub.add_parser("rename", help="piece names in Vietnamese, no accents, upper case")
     common(p)
     p.add_argument("--name-map", help="JSON glossary, e.g. {\"领座\": \"Chân cổ\"}")
+    p.add_argument("--rule-tol", type=float, help="mm (default 0.05): a point gets its own grade rule only when the CAD's "
+                   "proportional move would miss it by more than this. 0.3 drops the rules on curve points of a pattern drawn size by size")
     p.set_defaults(fn=cmd_rename)
     p = sub.add_parser("inspect", help="what is in the file")
     common(p)

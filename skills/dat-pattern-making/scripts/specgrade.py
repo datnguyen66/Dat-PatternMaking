@@ -25,83 +25,41 @@ import checks
 import geom
 import measure
 import repair
-from grade import idw, nest_checks, interpolate_deltas, delta_at_s, expand_rul, SAME_MM
+from grade import idw, nest_checks, interpolate_deltas, interp_open, delta_at_s, expand_rul, SAME_MM
 from model import PatternSet, to_mm, norm_unit
 
 EPS = 1e-9
 
 
-# ---------------------------------------------------------------- shape-keeping deformation
-def _sim(a0, b0, a1, b1):
-    """Similarity transform (rotate + scale + move) taking a0 -> a1 and b0 -> b1."""
-    za0, zb0, za1, zb1 = complex(*a0), complex(*b0), complex(*a1), complex(*b1)
-    if abs(zb0 - za0) < EPS:
-        d = za1 - za0
-        return lambda p: (p[0] + d.real, p[1] + d.imag)
-    z = (zb1 - za1) / (zb0 - za0)
-
-    def f(p):
-        w = za1 + z * (complex(*p) - za0)
-        return (w.real, w.imag)
-    f.z = z
-    return f
-
-
+# ---------------------------------------------------------------- deformation the CAD way
 def deform_outline(pts, anchors, moves):
-    """Move the anchor vertices by moves {k: (dx, dy)}; every run of vertices between two anchors
-    follows the similarity transform of its chord, so curves keep their shape.
-    Returns (new points, [(i, j, transform)])."""
-    n = len(pts)
-    A = sorted(set(anchors))
+    """Move the anchor vertices by moves {k: (dx, dy)}; every vertex between two anchors moves in
+    proportion to its arc length between them, exactly as a CAD system grades the points of a
+    curve that carry no rule. So the written pattern needs a rule ONLY at the anchors (corners and
+    the points the map names): no rule on curve points, nothing for the CAD to guess.
+    Returns (new points, deltas)."""
+    A = sorted(set(k for k in anchors if 0 <= k < len(pts)))
     if not A:
-        return list(pts), []
-    new = [None] * n
-    for k in A:
-        d = moves.get(k, (0.0, 0.0))
-        new[k] = (pts[k][0] + d[0], pts[k][1] + d[1])
-    if len(A) == 1:
-        d = moves.get(A[0], (0.0, 0.0))
-        return [(q[0] + d[0], q[1] + d[1]) for q in pts], [(A[0], A[0], lambda p: (p[0] + d[0], p[1] + d[1]))]
-    segs = []
-    for t in range(len(A)):
-        i, j = A[t], A[(t + 1) % len(A)]
-        S = _sim(pts[i], pts[j], new[i], new[j])
-        k = (i + 1) % n
-        while k != j:
-            new[k] = S(pts[k])
-            k = (k + 1) % n
-        segs.append((i, j, S))
-    return new, segs
-
-
-def _segment_of(pts, segs, s):
-    """Transform of the segment holding arc position s of the base outline."""
-    cum = geom.cumulative(pts, True)
-    total = cum[-1] or 1.0
-    for i, j, S in segs:
-        span = (cum[j] - cum[i]) % total or total
-        if (s - cum[i]) % total <= span + 1e-6:
-            return S
-    return segs[0][2]
+        return list(pts), [(0.0, 0.0)] * len(pts)
+    dl = interpolate_deltas(pts, {k: moves.get(k, (0.0, 0.0)) for k in A})
+    return [(q[0] + d[0], q[1] + d[1]) for q, d in zip(pts, dl)], dl
 
 
 def deform_piece(bp, frame, anchors, moves, size):
     """Copy of base piece bp for `size`, anchors moved by `moves` (mm, measuring frame)."""
     fpts = bp.framed_boundary(frame)
-    newf, segs = deform_outline(fpts, anchors, moves)
-    dl = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(fpts, newf)]
+    newf, dl = deform_outline(fpts, anchors, moves)
     tof = lambda q: bp.from_frame(q, frame)
     frm = lambda q: bp.to_frame(q, frame)
     p = bp.transformed(lambda q: q)
     p.size = size
     p.grade = {}
     p.boundary = [tof(q) for q in newf]
-    if segs:
-        p.notches = []
-        for n in bp.notches:
-            fq = frm(n["pt"])
-            S = _segment_of(fpts, segs, geom.project(fpts, fq)[0])
-            p.notches.append(dict(n, pt=tof(S(fq))))
+    # notches stay on the line, in proportion (what the CAD does with a notch without a rule)
+    p.notches = []
+    for n in bp.notches:
+        fq = frm(n["pt"])
+        p.notches.append(dict(n, pt=tof(geom.add(fq, delta_at_s(fpts, dl, geom.project(fpts, fq)[0])))))
     move_free = lambda q: tof(geom.add(frm(q), idw(fpts, dl, frm(q))))
     new_sew = []
     for line, cl in zip(bp.sew, bp.sew_closed or [True] * len(bp.sew)):
@@ -117,7 +75,7 @@ def deform_piece(bp, frame, anchors, moves, size):
         else:
             new_sew.append([move_free(q) for q in line])
     p.sew = new_sew
-    p.internal = [[move_free(q) for q in l] for l in bp.internal]
+    p.internal = [_move_line(l, move_free) for l in bp.internal]
     p.cutouts = [[move_free(q) for q in l] for l in bp.cutouts]
     p.drills = [move_free(q) for q in bp.drills]
     if bp.grain:
@@ -127,7 +85,26 @@ def deform_piece(bp, frame, anchors, moves, size):
     if bp.mirror:
         p.mirror = (move_free(bp.mirror[0]), move_free(bp.mirror[1]))
     p.recompute_notch_params()
-    return p, newf, segs
+    return p, newf, None
+
+
+def line_keys(line):
+    """Vertices of an open internal line that carry its shape: both ends and its sharp corners."""
+    n = len(line)
+    if n <= 2:
+        return list(range(n))
+    return [0] + [k for k in range(1, n - 1) if geom.angle_at(line, k) < 165] + [n - 1]
+
+
+def _move_line(line, move):
+    """An internal line: its ends and corners follow the outline, the points between them move in
+    proportion along the line (as the CAD does), so the line keeps its shape and needs a rule only
+    at its ends and corners."""
+    if len(line) <= 2:
+        return [move(q) for q in line]
+    keys = line_keys(line)
+    own = {k: geom.sub(move(line[k]), line[k]) for k in keys}
+    return [geom.add(q, d) for q, d in zip(line, interp_open(line, own))]
 
 
 # ---------------------------------------------------------------- what to grade
@@ -386,7 +363,7 @@ def rul_check(ps, pmap, spec, base, sizes):
         add("INFO", "RUL", "size %s có trong RUL nhưng không có trong bảng thông số: giữ nguyên như RUL" % ", ".join(extra))
     for p in ps.pieces:
         if str(p.size) == str(base) and not p.grade:
-            add("WARN", p.name, "chi tiết không có quy tắc nhảy trong file của khách: nhảy theo thông số, thêm quy tắc cho mọi điểm")
+            add("WARN", p.name, "chi tiết không có quy tắc nhảy trong file của khách: nhảy theo thông số, thêm quy tắc ở điểm góc")
     pm = dict(pmap, base_size=base)
     tg = targets(pm, spec, measure.Resolver(base_set(ps, base), pm), sizes, base)
     R = measure.Resolver(ps, pm)
@@ -542,7 +519,7 @@ def _rul_piece(bp, cust, order, base):
     return build, ruled
 
 
-def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
+def _grade_once(ps, pmap, spec, base, sizes=None, log=print, use_rul=False, extra=None):
     """Grade the base size of ps into every size of the spec. Returns (PatternSet, info).
 
     use_rul: ps is the customer's base size + RUL (every size built from it). The customer's grade
@@ -594,7 +571,9 @@ def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
             info["anchors"][bp.name] = ctrl
             continue
         if use_rul:
-            info["notes"].append("%s: no grade rule in the customer's file: graded from the spec, a rule is added on every point" % bp.name)
+            info["notes"].append("%s: no grade rule in the customer's file: graded from the spec, rules added at its corners" % bp.name)
+        if extra and extra.get(bp.name):
+            anc = sorted(set(anc) | set(extra[bp.name]))
         fd = fold_dirs(bp, fr, anc)
         pieces[bp.name] = {"bp": bp, "frame": fr, "anchors": anc, "fold": fd, "fpts": bp.framed_boundary(fr),
                            "zero": zero_anchor(bp, pm, R, alias_of, anc, fd),
@@ -696,6 +675,92 @@ def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
     info["undriven"] = [n for n in names if n not in driven and not pieces[n].get("rul")]
     info["refs"] = {n: pc["ref"] for n, pc in pieces.items() if "ref" in pc}
     info["targets"] = len(tg)
+    return out, info
+
+
+CORNER_KEEP_DEG = 2.5   # a corner that turns more than this in some size gets help: one graded point
+                        # on the curve beside it (what a pattern maker does by hand)
+CURVE_SAG_MM = 3.0      # ... only on a real curve: its deepest point this far from the chord
+
+
+def _worst_corners(out, base, info):
+    """{piece: {corner: worst angle change (degrees) over the sizes}} for the spec-graded pieces."""
+    res = {}
+    for n in out.piece_names():
+        bp = out.get(n, base)
+        anc = info.get("anchors", {}).get(n)
+        if bp is None or not anc or n in info.get("refs", {}):
+            continue
+        b = bp.boundary
+        for sz in out.sizes:
+            p = out.get(n, sz)
+            if sz == base or p is None or len(p.boundary) != len(b):
+                continue
+            for k in anc:
+                d = abs(geom.angle_at(p.boundary, k) - geom.angle_at(b, k))
+                d = min(d, 360 - d)
+                if d > res.setdefault(n, {}).get(k, 0.0):
+                    res[n][k] = d
+    return res
+
+
+def _curve_helpers(out, base, info, extra):
+    """Curve points to add as graded points: for every corner turning more than CORNER_KEEP_DEG,
+    the deepest point of each real curve beside it (at most one per curve)."""
+    add = {}
+    for n, ks in _worst_corners(out, base, info).items():
+        b = out.get(n, base).boundary
+        m = len(b)
+        anc = sorted(set(info["anchors"][n]))
+        if len(anc) < 2:
+            continue
+        for k, deg in ks.items():
+            if deg <= CORNER_KEEP_DEG:
+                continue
+            t = anc.index(k)
+            for i, j in ((anc[t - 1], k), (k, anc[(t + 1) % len(anc)])):
+                run, v = [], (i + 1) % m
+                while v != j:
+                    run.append(v)
+                    v = (v + 1) % m
+                if len(run) < 3:
+                    continue
+                a, c = b[i], b[j]
+                L = geom.dist(a, c) or 1.0
+                sag = lambda q: abs((c[0] - a[0]) * (a[1] - q[1]) - (a[0] - q[0]) * (c[1] - a[1])) / L
+                best = max(run, key=lambda v: sag(b[v]))
+                if sag(b[best]) >= CURVE_SAG_MM and best not in extra.get(n, ()):
+                    add.setdefault(n, set()).add(best)
+    return add
+
+
+def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
+    """Grade the base size of ps into every size of the spec. Returns (PatternSet, info).
+
+    Rules sit at the corners (and the points the map names); curve points move in proportion, as
+    in the CAD. When a corner still turns more than CORNER_KEEP_DEG in some size, the deepest point
+    of the curve beside it becomes a graded point too and the sizes are solved again: one point per
+    curve, only where the shape needs it, kept only when the corners really improve.
+    See _grade_once for use_rul."""
+    out, info = _grade_once(ps, pmap, spec, base, sizes, log, use_rul)
+    if use_rul:
+        return out, info
+    extra = {}
+    worst = lambda o, inf: max((d for ks in _worst_corners(o, base, inf).values() for d in ks.values()), default=0.0)
+    missed = lambda inf: sum(len(st.get("unreached", [])) for sts in inf["sizes"].values() for st in sts)
+    for _ in range(2):
+        add = _curve_helpers(out, base, info, extra)
+        if not add:
+            break
+        trial = {n: set(extra.get(n, ())) | set(add.get(n, ())) for n in set(extra) | set(add)}
+        o2, i2 = _grade_once(ps, pmap, spec, base, sizes, log, use_rul, extra=trial)
+        if missed(i2) > missed(info) or worst(o2, i2) > worst(out, info) - 0.3:
+            break
+        out, info, extra = o2, i2, trial
+    info["curve_points"] = {n: sorted(v) for n, v in extra.items() if v}
+    if info["curve_points"]:
+        info["notes"].append("graded curve points added to keep corner angles: " + "; ".join(
+            "%s %s" % (n, ", ".join(str(k) for k in v)) for n, v in sorted(info["curve_points"].items())))
     return out, info
 
 

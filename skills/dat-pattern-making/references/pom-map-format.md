@@ -125,4 +125,4 @@ Tham số chung: `factor` (mặc định 1), `minus` (đơn vị map, trừ trư
 - `zero`: điểm đứng yên của từng chi tiết khi nhảy size (thường là điểm gập ở lai hoặc giữa thân). Không khai báo thì engine chọn điểm góc thấp nhất trên cạnh gập. Chỉ ảnh hưởng vị trí của các size khi chồng lên nhau, không ảnh hưởng thông số.
 - Trong một POM hoặc seam, `"grade": false` để `grade` không dùng nó làm mục tiêu (vẫn đo và báo cáo). Dùng cho POM tham khảo hoặc POM khách ghi sai.
 - Mọi cặp cạnh may với nhau nên có trong `seams`: khi nhảy size, engine giữ chênh lệch của hai cạnh bằng size gốc cộng thay đổi của `ease`.
-- Mọi điểm góc (điểm `turn`) và mọi điểm có tên trong map đều là điểm điều khiển. Điểm cong giữa hai điểm điều khiển đi theo, giữ dáng đường cong của size gốc.
+- Mọi điểm góc (điểm `turn`) và mọi điểm có tên trong map đều là điểm điều khiển, và là điểm có quy tắc trong rập xuất ra. Điểm cong giữa hai điểm điều khiển dời tỷ lệ theo chiều dài (như CAD). Đặt tên một điểm giữa đường cong dài chỉ khi thật cần điều khiển nó: mỗi điểm có tên là thêm một quy tắc.

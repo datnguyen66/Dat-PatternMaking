@@ -114,8 +114,9 @@ def inner_deltas(bp, dl, notch_d, rule):
 
     dl: delta of every outline vertex; notch_d: delta of every notch; rule(rid) -> delta or None.
     A point with its own rule ('# n' on its layer) moves by that rule, exactly as the CAD system
-    moves it. A point without one that stands on a graded point (outline vertex, notch) moves with
-    it; any other point follows the outline around it (inverse distance), the CAD's usual default.
+    moves it. A point without one between two graded points of its line moves in proportion along
+    the line; one that stands on a graded point (outline vertex, notch) moves with it; any other
+    point follows the outline around it (inverse distance), the CAD's usual default.
     Returns {key: delta} for every key of bp.xpoints()."""
     out = {}
     fixed = [(q, d) for q, d in zip(bp.boundary, dl)] + [(n["pt"], d) for n, d in zip(bp.notches, notch_d)]
@@ -126,10 +127,19 @@ def inner_deltas(bp, dl, notch_d, rule):
                 return d
         return idw(bp.boundary, dl, q)
     for L, line in enumerate(bp.internal):
+        own = {}
+        for V in range(len(line)):
+            key = "i:%d:%d" % (L, V)
+            d = rule(bp.xgrade[key]) if key in bp.xgrade else None
+            if d is not None:
+                own[V] = d
+        # a point between two graded points of the same line moves in proportion along the line
+        # (as a CAD system moves the points of a curve); outside them it follows the outline
+        lin = interp_open(line, own) if len(own) >= 2 else None
+        lo, hi = (min(own), max(own)) if own else (0, -1)
         for V, q in enumerate(line):
             key = "i:%d:%d" % (L, V)
-            d = rule(bp.xgrade.get(key)) if key in bp.xgrade else None
-            out[key] = d if d is not None else free(q)
+            out[key] = own[V] if V in own else (lin[V] if lin and lo < V < hi else free(q))
     for I, q in enumerate(bp.drills):
         key = "d:%d" % I
         d = rule(bp.xgrade.get(key)) if key in bp.xgrade else None

@@ -284,14 +284,41 @@ def test_grade_far_sizes_keep_shape():
             assert not geom.self_intersections(f)
 
 
-def test_deform_keeps_curve_shape():
-    """A curve between two corners is carried as one piece: scaled and turned with its chord."""
+def test_curve_points_move_in_proportion_like_the_cad():
+    """A point between two graded corners moves in proportion to its arc length between them: the
+    way every CAD grades a point without a rule, so curve points never need a rule of their own."""
     import math
     arc = [(100 * math.cos(math.radians(a)), 100 * math.sin(math.radians(a))) for a in range(0, 181, 10)]
     pts = arc + [(-100, -50), (100, -50)]
-    new, _ = specgrade.deform_outline(pts, [0, 18, 19, 20], {0: (10, 0), 18: (-10, 0)})
-    for k in range(1, 18):   # still a circle arc, radius 110
-        assert abs(math.hypot(*new[k]) - 110) < 1e-6
+    new, dl = specgrade.deform_outline(pts, [0, 18, 19, 20], {0: (10, 0), 18: (-10, 0)})
+    for k in range(1, 18):
+        t = k / 18.0
+        assert abs(dl[k][0] - (10 - 20 * t)) < 1e-9 and abs(dl[k][1]) < 1e-9
+
+
+def test_only_corners_get_rules():
+    """The written pattern carries a rule only where the CAD needs one: never one on every point."""
+    ps, pm, sp, out, info = _grade()
+    path = os.path.join(TMP, "few_rules.dxf")
+    rul, fails = dxfio.write_graded(out, path, unit="mm", base="M")
+    assert not fails, fails
+    w = dxfio.read_pattern(path)
+    total = ruled = 0
+    for p in w.pieces:
+        extra = set(info.get("curve_points", {}).get(p.name, []))
+        assert set(p.grade) <= set(p.turn) | extra, (p.name, sorted(set(p.grade) - set(p.turn)))
+        assert set(p.turn) <= set(p.grade)
+        sew = [k for k, _ in p.xpoints() if k[0] == "s"]
+        assert len([k for k in sew if k in p.xgrade]) <= len(p.turn) + 3, p.name
+        total += len(p.boundary) + len(list(p.xpoints())) + len(p.notches)
+        ruled += len(p.grade) + len(p.xgrade) + sum(1 for n in p.notches if n.get("rule"))
+    assert ruled * 3 < total, (ruled, total)
+    worst, probs = grade.verify_roundtrip(out, dxfio.read_graded(path))
+    assert not probs and worst <= dxfio.RULE_TOL_MM + 0.01, (worst, probs[:3])
+    # a straight line with many points: still only its two ends are graded
+    line = [(float(x), 0.0) for x in range(0, 101, 5)]
+    vals = {i: {"S": (-1.0 + 0.02 * q[0], 0.0), "L": (1.0 - 0.02 * q[0], 0.5)} for i, q in enumerate(line)}
+    assert dxfio.fewest_keys(line, vals, ["S", "L"], closed=False) == {0, len(line) - 1}
 
 
 def test_precheck_stops_a_faulty_base():
@@ -590,7 +617,7 @@ def test_grade_keeps_the_customer_rules_of_internal_lines_and_verifies_the_file(
     assert svg.count('stroke-width="0.35"') >= 4 * 3     # internal lines and drills of every size drawn
 
 
-def test_regrade_writes_a_rule_on_every_point_and_reads_back_exactly():
+def test_regrade_writes_rules_only_where_needed_and_reads_back_exactly():
     d = os.path.join(TMP, "inner2")
     dxf, bad, own = _customer_inner(d)
     out = os.path.join(d, "out")
@@ -599,10 +626,13 @@ def test_regrade_writes_a_rule_on_every_point_and_reads_back_exactly():
     w = dxfio.read_pattern(os.path.join(out, "cust_DATPM.dxf"))
     f = w.get("FRONT", "M")
     keys = [k for k, _ in f.xpoints()]
-    assert keys and all(k in f.xgrade for k in keys)       # internal, drill AND sew points all ruled
+    assert all(k in f.xgrade for k in keys if k[0] == "d")             # every drill hole graded
+    for L, line in enumerate(f.internal):                               # every internal line end graded
+        assert "i:%d:0" % L in f.xgrade and "i:%d:%d" % (L, len(line) - 1) in f.xgrade
+    sew = [k for k in keys if k[0] == "s"]
+    assert len([k for k in sew if k in f.xgrade]) < len(sew)            # NOT a rule on every sew point
+    assert len(f.grade) < len(f.boundary)                                # NOT a rule on every outline point
     assert f.xgrade["i:0:1"] == f.xgrade["i:1:0"]           # one place, one rule number
-    for i, n in enumerate(f.notches):
-        assert n.get("rule")
     want = read_working_for(out)
     log = open(os.path.join(out, "NHAT_KY.md"), encoding="utf-8").read()
     assert "đọc lại khớp từng điểm mọi size" in log, log
@@ -620,7 +650,7 @@ def test_a_file_that_does_not_rebuild_the_sizes_is_caught():
     path = os.path.join(d, "w.dxf")
     rul, fails = dxfio.write_graded(g, path, unit="mm", base="M")
     worst, probs = grade.verify_roundtrip(g, dxfio.read_graded(path))
-    assert not probs and worst < 0.01, probs
+    assert not probs and worst <= dxfio.RULE_TOL_MM + 0.01, probs
     # a rule value changed by hand in the RUL: the check finds the point and the size
     lines = open(rul).read().splitlines()
     i = next(k for k, l in enumerate(lines) if l.startswith("RULE: DELTA 1")) + 1

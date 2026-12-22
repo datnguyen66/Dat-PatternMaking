@@ -17,6 +17,8 @@
 | `vertex count differs from base, point matched by position` | các size có số điểm khác nhau (vẽ tay từng size, hoặc CAD thêm điểm) | dùng `rule` hoặc `extreme`, kiểm tra điểm trên SVG từng size |
 | `notch count differs` | thiếu/thừa bấm ở một size | sửa trong CAD |
 | Đi đường may lệch nhỏ (< 0,5 mm) ở mọi size | đường cong được xấp xỉ khác nhau ở hai mảnh | bình thường; đặt `tol` 0,1 cm |
+| Mở rập trong Modaris/Gerber thấy **ô vuông ở mọi điểm**, đường thẳng cũng vài chục dấu, rập lag | rập do bản cũ (≤ 2.3) ghi: quy tắc ở mọi điểm | chạy lại `grade ... --new` bằng bản 3.0: chỉ điểm góc có quy tắc. Rập vẽ riêng từng size (không có RUL) thì thêm `--rule-tol 0.3` |
+| Góc nách / góc cổ đổi vài độ ở size xa | đường cong nhảy tỷ lệ giữa hai góc (như CAD) | engine tự thêm một điểm nhảy giữa đường cong khi góc đổi > 2,5°; vẫn còn thì đặt tên một điểm giữa đường cong trong map |
 | Excel không mở `BAO_CAO_KIEM_TRA.xlsx` | (hiếm) | dùng `BAO_CAO_KIEM_TRA.md` |
 | Spec đọc nhầm dòng tiêu đề | có dòng số phía trên | `--header-row N` hoặc `--sizes` |
 | Spec `.xls` | Excel 97 | lưu lại thành `.xlsx` |
