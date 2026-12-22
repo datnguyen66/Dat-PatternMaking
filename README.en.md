@@ -35,11 +35,11 @@ python skills/dat-pattern-making/scripts/datpm.py grade pattern.dxf --spec spec.
 | **First step**: reads the pattern and the spec, numbers the points, measures every POM, checks the pattern before grading, **changes nothing**, then asks whether to grade | `review` | `BAO_CAO_KIEM_TRA.md` + `.xlsx`, `hinh/diem/` |
 | **Grade from the customer's spec** (only when you agree). Base size + customer's RUL: **the RUL steps are kept**, only sizes that miss the spec are corrected, and the report shows which customer rules were wrong. No RUL: graded straight from the spec, keeping the base shape. The base size is never changed | `grade` | `<name>_DATPM.dxf` + `.rul`, report |
 | **Measure** the working pattern (graded, renamed) against the spec: POM, increments, seam walking, shape | `check` | report |
-| **Rename pieces** to Vietnamese without accents, in the working pattern itself | `rename` | `<name>_DATPM.dxf` + `.rul` |
+| **Rename pieces** to Vietnamese without accents, or set any piece names / size labels (`--piece-names`, `--size-names`), in the working pattern itself | `rename` | `<name>_DATPM.dxf` + `.rul` |
 | Inspect a pattern file: pieces, sizes, unit, layers, grain lines, notches, sew lines | `inspect` | summary, SVG |
 | Number the points of a piece to write the POM map | `points` | point list + SVG |
 | Read and sanity-check the spec sheet | `spec` | spec table, warnings |
-| Test the engine | `selftest` | 33 tests |
+| Test the engine | `selftest` | 38 tests |
 
 ### One folder, one pattern
 
@@ -81,10 +81,13 @@ When the customer sends a base size + RUL, `<name>_DATPM.dxf/.rul` **is the cust
 ### Grading
 - **With the customer's RUL**: sizes that meet the spec keep every RUL value. A size that misses it gets the fewest rule changes that bring every POM and seam back; when several corrections meet the spec, the one that matches the customer's steps in the other sizes wins. The report lists the **changed rules** (customer RUL → new). Spec sizes missing from the RUL are added to it. `--regrade` ignores the RUL and grades from the spec only.
 - **No grade rules to write.** `grade` reads the spec, computes the target of every POM in every size (measured on the base + the customer's increment, with shrinkage) and of every seam, and moves the turn points to meet all targets together.
+- **Repairs the base before grading**: doubled points, hooks (the line turns back by less than 0.6 mm, typical at pleat tops), tiny self-crossing loops, notches drawn on the sew line with no partner on the cut line. Graded, these grow into the "small pieces" and loops seen in Modaris/Optitex. No point moves more than 0.6 mm; every fix is in the report; `--no-fix` turns it off.
+- **Pleated pieces** (pleated skirts, elastic waistbands): map `"method": {"FRONT": "affine"}` grows the whole piece evenly, a fan-shaped piece grows around its fan centre (`polar`); pleat lines follow the piece.
+- **Keeps the file's structure**: every piece (a lining named like its shell piece too), the notes, turn/curve point types on pleat and sew lines, no notch slits the source does not have.
 - **Thorough pre-grade check**: spikes, self-crossing loops, duplicate points, missing grain line, POMs that cannot be measured, base seams that do not walk, pieces with no POM, spec errors. Any FAIL stops the grading.
 - **Keeps the base shape**: corner angles are kept, curves between turn points keep their shape (only scaled and rotated), increments stay regular, far sizes (XXS, 3XL) are not distorted. Notches, sew lines, grain lines and drill holes follow.
 - **Shape check after grading**: angle change > 3° warns, > 8° fails; self-crossing outlines; rotated curves; points going backwards.
-- The base size is never changed. If the base is off the spec, the report says so and the other sizes carry the same deviation.
+- The base size keeps its shape and measurements (only drawing faults are repaired). If the base is off the spec, the report says so and the other sizes carry the same deviation.
 - Writes **base size + ASTM RUL** (every vertex has a rule) and measures every size from that very file.
 
 ## Installation

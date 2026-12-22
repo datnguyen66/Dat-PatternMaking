@@ -45,6 +45,8 @@ class Piece:
         self.size = size
         self.boundary = boundary or []
         self.turn = set()        # vertex indices that are turn (corner) points
+        self.xturn = None        # turn points of internal / sew lines ("i:L:V", "s:L:V"); None = the
+                                 # file marks no point type on its lines (then none is written)
         self.grade = {}          # vertex index -> grade rule id (str)
         self.xgrade = {}         # other graded points -> rule id: "i:L:V" internal line L vertex V,
                                  # "d:I" drill I, "s:L:V" sew line L vertex V
@@ -58,6 +60,8 @@ class Piece:
         self.mirror = None       # (p0, p1)
         self.texts = []          # raw strings
         self.annotations = []    # layer 15 text
+        self.labels = []         # free texts of the file on the piece: [pt, text, height, rotation, layer],
+                                 # written back where they were (a "topstitch 2in" note, an elastic length)
         self.qty = ""
         self.material = ""
         self.category = ""
@@ -135,6 +139,7 @@ class Piece:
         """Copy of the piece with fn applied to every coordinate."""
         p = Piece(self.name, self.size, [fn(q) for q in self.boundary])
         p.turn = set(self.turn)
+        p.xturn = None if self.xturn is None else set(self.xturn)
         p.grade = dict(self.grade)
         p.xgrade = dict(self.xgrade)
         p.notches = [dict(n, pt=fn(n["pt"])) for n in self.notches]
@@ -143,6 +148,10 @@ class Piece:
         p.internal = [[fn(q) for q in l] for l in self.internal]
         p.cutouts = [[fn(q) for q in l] for l in self.cutouts]
         p.drills = [fn(q) for q in self.drills]
+        if self.labels:
+            o = fn((0.0, 0.0))
+            k = geom.dist(o, fn((1.0, 0.0))) or 1.0
+            p.labels = [[fn(l[0]), l[1], l[2] * k if abs(k - 1) > 0.5 else l[2], l[3], l[4]] for l in self.labels]
         p.grain = (fn(self.grain[0]), fn(self.grain[1])) if self.grain else None
         p.mirror = (fn(self.mirror[0]), fn(self.mirror[1])) if self.mirror else None
         for k in ("texts", "annotations", "qty", "material", "category", "rotation", "block", "extra"):
@@ -159,6 +168,7 @@ class Piece:
             "category": self.category, "rotation": self.rotation, "block": self.block,
             "boundary": [r(p) for p in self.boundary],
             "turn": sorted(self.turn),
+            "xturn": None if self.xturn is None else sorted(self.xturn),
             "grade": {str(k): v for k, v in sorted(self.grade.items())},
             "xgrade": dict(sorted(self.xgrade.items())),
             "notches": [{"pt": r(n["pt"]), "type": n.get("type", "slit"), "rule": n.get("rule")} for n in self.notches],
@@ -169,6 +179,7 @@ class Piece:
             "grain": [r(self.grain[0]), r(self.grain[1])] if self.grain else None,
             "mirror": [r(self.mirror[0]), r(self.mirror[1])] if self.mirror else None,
             "texts": self.texts, "annotations": self.annotations, "extra": self.extra,
+            "labels": [[r(l[0]), l[1], l[2], l[3], l[4]] for l in self.labels],
         }
 
     @staticmethod
@@ -176,6 +187,7 @@ class Piece:
         t = lambda a: (float(a[0]), float(a[1]))
         p = Piece(d["name"], d.get("size", ""), [t(q) for q in d["boundary"]])
         p.turn = set(d.get("turn", []))
+        p.xturn = None if d.get("xturn") is None else set(d["xturn"])
         p.grade = {int(k): str(v) for k, v in d.get("grade", {}).items()}
         p.xgrade = {str(k): str(v) for k, v in d.get("xgrade", {}).items()}
         p.notches = [{"pt": t(n["pt"]), "type": n.get("type", "slit"), "rule": n.get("rule")} for n in d.get("notches", [])]
@@ -190,6 +202,7 @@ class Piece:
             setattr(p, k, d.get(k, ""))
         p.texts = d.get("texts", [])
         p.annotations = d.get("annotations", [])
+        p.labels = [[t(l[0]), l[1], l[2], l[3], l[4]] for l in d.get("labels", [])]
         p.extra = d.get("extra", {})
         p.recompute_notch_params()
         return p

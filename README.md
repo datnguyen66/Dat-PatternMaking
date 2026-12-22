@@ -35,11 +35,11 @@ python skills/dat-pattern-making/scripts/datpm.py grade rap.dxf --spec thongso.x
 | **Bước đầu tiên**: đọc rập và bảng thông số, đánh số điểm, đo mọi POM, kiểm tra rập trước khi nhảy size, **không sửa gì**, rồi hỏi bạn có muốn nhảy size không | `review` | `BAO_CAO_KIEM_TRA.md` + `.xlsx`, `hinh/diem/` |
 | **Nhảy size theo bảng thông số của khách** (chỉ khi bạn đồng ý). Khách gửi size gốc + RUL: **giữ đúng bước nhảy RUL**, size nào lệch thông số mới chỉnh, chỉ ra quy tắc nào của khách sai. Không có RUL: nhảy thẳng từ thông số, giữ dáng size gốc. Size gốc không bị sửa | `grade` | `<tên>_DATPM.dxf` + `.rul`, báo cáo |
 | **Đo rập** (rập đang làm việc: đã nhảy, đã đổi tên) theo thông số: POM, bước nhảy, đi đường may, dáng | `check` | báo cáo |
-| **Đổi tên chi tiết** sang tiếng Việt không dấu trên chính rập đang làm việc | `rename` | `<tên>_DATPM.dxf` + `.rul` |
+| **Đổi tên chi tiết** sang tiếng Việt không dấu, hoặc đặt tên chi tiết / tên size tuỳ ý (`--piece-names`, `--size-names`), trên chính rập đang làm việc | `rename` | `<tên>_DATPM.dxf` + `.rul` |
 | Xem file rập: chi tiết, size, đơn vị, layer, canh sợi, bấm, đường may | `inspect` | bảng tóm tắt, SVG |
 | Đánh số điểm rập để viết map đo | `points` | danh sách điểm + SVG |
 | Đọc và soát lỗi bảng thông số | `spec` | bảng thông số, cảnh báo |
-| Tự kiểm tra engine | `selftest` | 33 bài test |
+| Tự kiểm tra engine | `selftest` | 38 bài test |
 
 ### Một thư mục, một rập
 
@@ -81,10 +81,13 @@ Khách gửi size gốc + RUL thì `<tên>_DATPM.dxf/.rul` **chính là file c�
 ### Nhảy size
 - **Có RUL của khách**: size đạt thông số giữ nguyên từng con số của RUL. Size lệch thì chỉnh ít quy tắc nhất cho tới khi mọi POM và đường may đạt; khi nhiều cách cùng đạt, chọn cách giống bước nhảy các size khác của khách. Báo cáo có bảng **Quy tắc đã chỉnh** (RUL khách → mới). Size có trong bảng thông số mà RUL không có được thêm vào RUL. `--regrade` để bỏ RUL, nhảy lại hoàn toàn theo thông số.
 - **Không cần viết quy tắc nhảy.** `grade` đọc bảng thông số, tính mục tiêu của từng POM ở từng size (đo trên size gốc + bước nhảy của khách, có co rút) và của từng đường may, rồi tìm cách dời các điểm góc thoả mọi mục tiêu cùng lúc.
+- **Tự sửa rập gốc trước khi nhảy**: bỏ điểm trùng, móc nhỏ (đường quay lại < 0,6 mm, hay gặp ở đỉnh ly), vòng tự cắt nhỏ, dời dấu bấm vẽ nhầm trên đường may ra đường cắt. Đây là những lỗi làm các size "mọc ra chi tiết nhỏ" trong Modaris/Optitex. Không điểm nào dời quá 0,6 mm; báo cáo ghi từng chỗ; `--no-fix` để tắt.
+- **Chi tiết nhiều ly** (váy xếp ly, cạp chun): map `"method": {"FRONT": "affine"}` cho cả chi tiết nở đều, chi tiết hình quạt nở quanh tâm quạt (`polar`); đường ly đi theo chi tiết, không toả lung tung.
+- **Giữ nguyên cấu trúc rập**: đủ chi tiết (kể cả lót trùng tên thân), chữ ghi chú, loại điểm góc/cong trên đường ly và đường may, không thêm vạch dấu bấm.
 - **Kiểm tra kỹ trước khi nhảy**: gai nhọn, vòng tự cắt, điểm trùng, thiếu canh sợi, POM không đo được, đường may size gốc lệch, chi tiết không có POM, lỗi trong bảng thông số. Còn LỖI thì dừng, không nhảy.
 - **Giữ dáng size gốc**: góc tại mỗi điểm góc giữ nguyên, đường cong giữa hai điểm góc giữ dáng (chỉ co giãn và xoay), bước nhảy giữa các size đều nhau, size xa (XXS, 3XL) không méo. Bấm, đường may, canh sợi, lỗ khoan đi theo.
 - **Kiểm tra dáng sau khi nhảy**: góc đổi > 3° cảnh báo, > 8° LỖI; đường viền tự cắt; đường cong xoay; điểm "đi lùi".
-- Size gốc không bao giờ bị sửa. Size gốc lệch thông số thì báo cáo ghi rõ, các size khác mang cùng độ lệch.
+- Size gốc giữ nguyên dáng và số đo (chỉ sửa lỗi vẽ). Size gốc lệch thông số thì báo cáo ghi rõ, các size khác mang cùng độ lệch.
 - Ghi **size gốc + RUL ASTM** (mọi đỉnh có quy tắc), đọc lại chính file đó để đo mọi size.
 
 ## Cài đặt

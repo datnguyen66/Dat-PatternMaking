@@ -46,7 +46,8 @@ Chạy lại `review` kèm `--map`. POM lệch lớn và đều ở mọi size n
 
 | Dòng | Nghĩa | Làm gì |
 |---|---|---|
-| LỖI: gai nhọn, đường viền tự cắt, vòng nhỏ | nhảy size sẽ mang lỗi sang mọi size | sửa trong CAD rồi chạy lại |
+| Móc nhỏ, điểm trùng, vòng tự cắt nhỏ, dấu bấm vẽ trên đường may | nhảy size làm lỗi to ra ở mọi size | `grade` tự sửa trên size gốc trước khi nhảy (báo cáo ghi từng chỗ) |
+| LỖI: gai nhọn thật, đường viền tự cắt vòng lớn, dấu bấm giữa chi tiết | không tự sửa được mà không đổi dáng | sửa trong CAD rồi chạy lại |
 | LỖI: POM không đo được trên size gốc | map sai | sửa map |
 | Cảnh báo: size gốc lệch thông số X | rập gốc của khách sai X | báo người dùng; nhảy size giữ nguyên size gốc, các size khác mang cùng độ lệch đó |
 | Cảnh báo: đường may size gốc lệch | hai cạnh may không bằng nhau ở size gốc | xem lại map (cử động) hoặc rập |

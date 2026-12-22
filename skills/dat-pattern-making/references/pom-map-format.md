@@ -35,6 +35,9 @@ Ví dụ đầy đủ: `examples/basic-tee/pom_map.json`. Mẫu để điền: `
 | `points` | điểm đặt tên, theo từng mảnh | — |
 | `poms` | công thức đo từng POM, khoá = mã POM | — |
 | `seams` | các cặp cạnh để đi đường may | `[]` |
+| `method` | cách nhảy từng chi tiết, `{alias: "affine"}`. `affine`: cả chi tiết nở đều một lần (thẳng theo canh sợi, hoặc hình quạt quanh tâm nếu có `polar`), mọi điểm ly, đường nội bộ đi theo, không điểm nào nhảy riêng. Dùng cho chi tiết nhiều ly / nhiều đường nội bộ (váy xếp ly, cạp chun). Chi tiết không có trong `method` nhảy theo điểm góc | điểm góc |
+| `polar` | chi tiết hình quạt (váy xoè, cạp cong): `{alias: [A1, A2, B1, B2]}`, tâm quạt là giao của đường A1A2 và B1B2 (hai cạnh sườn). Chi tiết nở theo bán kính và góc quanh tâm, nên các size lồng như quạt, không bị bẻ | không có |
+| `zero` | điểm đứng yên của chi tiết, `{alias: tên điểm}` | đầu dưới đường gập, hoặc tâm |
 
 ## Định nghĩa điểm (`points`)
 

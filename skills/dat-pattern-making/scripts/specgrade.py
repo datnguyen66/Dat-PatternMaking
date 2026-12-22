@@ -45,8 +45,10 @@ def deform_outline(pts, anchors, moves):
     return [(q[0] + d[0], q[1] + d[1]) for q, d in zip(pts, dl)], dl
 
 
-def deform_piece(bp, frame, anchors, moves, size):
-    """Copy of base piece bp for `size`, anchors moved by `moves` (mm, measuring frame)."""
+def deform_piece(bp, frame, anchors, moves, size, full=True):
+    """Copy of base piece bp for `size`, anchors moved by `moves` (mm, measuring frame).
+    full=False (while solving): internal lines, cutouts and drill holes are left as in the base, as no
+    measurement uses them; the slow part on pieces with many pleat lines."""
     fpts = bp.framed_boundary(frame)
     newf, dl = deform_outline(fpts, anchors, moves)
     tof = lambda q: bp.from_frame(q, frame)
@@ -60,6 +62,7 @@ def deform_piece(bp, frame, anchors, moves, size):
     for n in bp.notches:
         fq = frm(n["pt"])
         p.notches.append(dict(n, pt=tof(geom.add(fq, delta_at_s(fpts, dl, geom.project(fpts, fq)[0])))))
+    order = list(p.notches)
     move_free = lambda q: tof(geom.add(frm(q), idw(fpts, dl, frm(q))))
     new_sew = []
     for line, cl in zip(bp.sew, bp.sew_closed or [True] * len(bp.sew)):
@@ -75,9 +78,10 @@ def deform_piece(bp, frame, anchors, moves, size):
         else:
             new_sew.append([move_free(q) for q in line])
     p.sew = new_sew
-    p.internal = [_move_line(l, move_free) for l in bp.internal]
-    p.cutouts = [[move_free(q) for q in l] for l in bp.cutouts]
-    p.drills = [move_free(q) for q in bp.drills]
+    if full:
+        p.internal = [_move_line(l, move_free) for l in bp.internal]
+        p.cutouts = [[move_free(q) for q in l] for l in bp.cutouts]
+        p.drills = [move_free(q) for q in bp.drills]
     if bp.grain:
         mid = geom.lerp(bp.grain[0], bp.grain[1], 0.5)
         d = geom.sub(move_free(mid), mid)
@@ -85,6 +89,9 @@ def deform_piece(bp, frame, anchors, moves, size):
     if bp.mirror:
         p.mirror = (move_free(bp.mirror[0]), move_free(bp.mirror[1]))
     p.recompute_notch_params()
+    # notch j of every size is notch j of the base (re-sorting by place would swap two notches
+    # that stand at the same place, a cut-line and a sew-line notch, and pair the wrong ones)
+    p.notches.sort(key=lambda n: next(i for i, m in enumerate(order) if m is n))
     return p, newf, None
 
 
@@ -131,7 +138,17 @@ def anchors_of(bp, pmap, R, alias_of):
                     pass
             elif isinstance(d, int):
                 named.add(int(d))
-    return sorted(turns | {k for k in named if 0 <= k < len(fpts)}), notes
+    named = {k for k in named if 0 <= k < len(fpts)}
+    # map "control": "named" (or {"FRONT": "named"}): only the named points drive the piece; the other
+    # corners (pleat tips, small steps) move in proportion between them. Far fewer variables: fast on
+    # pieces with many small corners, and the pleats keep their shape.
+    ctl = pmap.get("control")
+    if isinstance(ctl, dict):
+        ctl = next((ctl[a] for a in alias_of.get(bp.name, []) + [bp.name] if a in ctl), ctl.get("default"))
+    if ctl == "named" and len(named) >= 2:
+        notes.append("%s: graded by its %d named points only (map control: named)" % (bp.name, len(named)))
+        return sorted(named), notes
+    return sorted(turns | named), notes
 
 
 def fold_dirs(bp, frame, anchors):
@@ -297,8 +314,9 @@ def precheck(ps, pmap, spec, base):
                 add(lvl, p.name, i["msg"])
         _, _, fixes, fails = repair.repair_piece(p)
         for f in fixes:
-            if "spike" in f or "loop" in f:
-                add("FAIL", p.name, "%s: a grading would carry it to every size, clean it in the CAD system" % f)
+            if "móc" in f or "vòng" in f or f.startswith("dời"):
+                add("FAIL", p.name, "%s: chưa sửa (khi nhảy, lỗi này to ra ở mọi size). `grade` tự sửa khi rập không có "
+                    "RUL của khách và không có --no-fix; có RUL thì sửa trong CAD" % f)
         for f in fails:
             add("FAIL", p.name, f)
         if len(p.turn) < 2:
@@ -577,7 +595,8 @@ def _grade_once(ps, pmap, spec, base, sizes=None, log=print, use_rul=False, extr
         fd = fold_dirs(bp, fr, anc)
         pieces[bp.name] = {"bp": bp, "frame": fr, "anchors": anc, "fold": fd, "fpts": bp.framed_boundary(fr),
                            "zero": zero_anchor(bp, pm, R, alias_of, anc, fd),
-                           "build": (lambda mv, s, bp=bp, fr=fr, anc=anc: deform_piece(bp, fr, anc, mv, s))}
+                           "build": (lambda mv, s, bp=bp, fr=fr, anc=anc: deform_piece(bp, fr, anc, mv, s)),
+                           "fast": (lambda mv, s, bp=bp, fr=fr, anc=anc: deform_piece(bp, fr, anc, mv, s, False))}
         info["anchors"][bp.name] = anc
     driven = set()
     for d in deps:
@@ -734,6 +753,89 @@ def _curve_helpers(out, base, info, extra):
     return add
 
 
+def _subset(ps, names):
+    out = PatternSet()
+    out.style, out.sample_size, out.sizes = ps.style, ps.sample_size, list(ps.sizes)
+    out.encoding = getattr(ps, "encoding", None)
+    out.grade_table, out.source_unit, out.units_note = ps.grade_table, ps.source_unit, ps.units_note
+    out.meta = dict(ps.meta)
+    out.pieces = [p for p in ps.pieces if p.name in names]
+    return out
+
+
+def _grade_mixed(ps, pmap, spec, base, sizes, log):
+    """map "method": {piece alias: "affine"}: those pieces grow by one even stretch (affinegrade),
+    the others by their corners (this module). A POM or seam goes to the group its pieces are in;
+    one that spans both groups is left out (reported)."""
+    bps = base_set(ps, base)
+    R = measure.Resolver(bps, pmap)
+    names = set(bps.piece_names())
+    aff = set()
+    for a, v in pmap["method"].items():
+        if v == "affine":
+            try:
+                aff.add(R.piece_name(a))
+            except measure.MapError:
+                pass
+    groups = [("affine", aff), ("corner", names - aff)]
+    outs, infos, cross = [], [], []
+    poms = pmap.get("poms", {})
+    seams = pmap.get("seams", [])
+    for kind, grp in groups:
+        if not grp:
+            continue
+        sub = dict(pmap)
+        sub["method"] = "affine" if kind == "affine" else "corner"
+        # only the aliases of this group's pieces (a name of the other group must not fall back
+        # to a look-alike piece of this one)
+        own = set()
+        for a in set(pmap.get("aliases", {})) | set(pmap.get("points", {})):
+            try:
+                if R.piece_name(a) in grp:
+                    own.add(a)
+            except measure.MapError:
+                pass
+        sub["aliases"] = {a: v for a, v in pmap.get("aliases", {}).items() if a in own}
+        for key in ("points", "zero", "polar", "control", "frame_of", "grain"):
+            if isinstance(pmap.get(key), dict):
+                sub[key] = {a: v for a, v in pmap[key].items() if a in own or a in grp or a not in set(pmap.get("aliases", {})) | set(pmap.get("points", {}))}
+        sub["poms"] = {}
+        for k, d in poms.items():
+            tp = target_pieces(pmap, "pom", k, R, names)
+            if tp and tp <= grp:
+                sub["poms"][k] = d
+            elif tp and tp & grp and kind == "affine":
+                cross.append(k)
+        sub["seams"] = []
+        for d in seams:
+            tp = target_pieces(pmap, "seam", d.get("name", "seam"), R, names)
+            if tp and tp <= grp:
+                sub["seams"].append(d)
+            elif tp and tp & grp and kind == "affine":
+                cross.append(d.get("name", "seam"))
+        o, inf = grade(_subset(ps, grp), sub, spec, base, sizes, log)
+        outs.append(o)
+        infos.append(inf)
+    out = outs[0]
+    for o in outs[1:]:
+        out.pieces += o.pieces
+    info = infos[0]
+    for inf in infos[1:]:
+        info["notes"] += inf.get("notes", [])
+        for s, sts in inf.get("sizes", {}).items():
+            info["sizes"].setdefault(s, []).extend(sts)
+        info["anchors"].update(inf.get("anchors", {}))
+        info["undriven"] = info.get("undriven", []) + inf.get("undriven", [])
+        for k in ("curve_points",):
+            if k in inf:
+                info[k] = inf[k]
+    info["polar"] = infos[0].get("polar", [])
+    info["mode"] = "mixed"
+    if cross:
+        info["notes"].append("left out (spans pieces graded by different methods): %s" % ", ".join(sorted(set(cross))))
+    return out, info
+
+
 def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
     """Grade the base size of ps into every size of the spec. Returns (PatternSet, info).
 
@@ -742,6 +844,15 @@ def grade(ps, pmap, spec, base, sizes=None, log=print, use_rul=False):
     of the curve beside it becomes a graded point too and the sizes are solved again: one point per
     curve, only where the shape needs it, kept only when the corners really improve.
     See _grade_once for use_rul."""
+    if isinstance(pmap.get("method"), dict) and not use_rul:
+        return _grade_mixed(ps, pmap, spec, base, sizes, log)
+    if pmap.get("method") == "affine" and not use_rul:
+        import sys as _sys
+        import affinegrade
+        sz = sizes or list(spec["sizes"])
+        if base not in sz:
+            raise ValueError("base size %s is not in the size list %s" % (base, sz))
+        return affinegrade.grade(ps, dict(pmap, base_size=base), spec, base, sz, _sys.modules[__name__])
     out, info = _grade_once(ps, pmap, spec, base, sizes, log, use_rul)
     if use_rul:
         return out, info
@@ -858,7 +969,7 @@ def _solve_size(s, vs, prev, prev2, comp, pieces, bps, pm, tg, ti, deps, aff, ba
         cache = dict(cache or {})
         for n in (only or comp):
             pc = pieces[n]
-            cache[n] = pc["build"](moves_of(x, n), s)
+            cache[n] = pc.get("fast", pc["build"])(moves_of(x, n), s)
         return cache
 
     def ps_of(cache):
@@ -1056,9 +1167,12 @@ def shape_check(out, base, pmap, info):
             elif worst[0] > 3:
                 rows.append({"level": "WARN", "piece": n, "size": s, "msg": "corner %s changes angle by %.1f degrees" % (worst[1], worst[0])})
             xs = geom.self_intersections(p.boundary)
+            if xs and len(xs) <= len(geom.self_intersections(bp.boundary)):
+                xs = []         # the base crosses itself there too (pleat tips, a folded hem mark): not the grading
             if xs:
                 rows.append({"level": "FAIL", "piece": n, "size": s, "msg": "graded outline crosses itself near (%.1f, %.1f)" % xs[0][2]})
-            A = sorted(set(anc))
+            # a fan piece graded around its centre: its edges turn with the fan by design
+            A = sorted(set(anc)) if n not in info.get("polar", []) else []
             for t in range(len(A)):
                 i, j = A[t], A[(t + 1) % len(A)]
                 if (j - i) % len(f0) < 2:

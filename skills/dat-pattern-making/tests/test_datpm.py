@@ -763,6 +763,106 @@ def test_no_message_glues_a_string_onto_a_format():
     assert not bad, bad
 
 
+def test_file_structure_is_kept_duplicate_names_line_point_types_notes():
+    """What the CAD shows must be what the file had: two blocks with one name (a lining named like
+    its shell) are both kept, the turn/curve points of internal and sew lines are written back (else
+    the CAD rounds a pleat zigzag into loops), free notes stay, and no notch lines are added."""
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    a, b = ps.pieces[0], ps.pieces[1]
+    b.name = a.name
+    bb = geom.bbox(a.boundary)
+    zig = [(bb[0] + 20, bb[1] + 20), (bb[0] + 40, bb[1] + 60), (bb[0] + 60, bb[1] + 20), (bb[0] + 80, bb[1] + 60)]
+    a.internal = [zig]
+    a.xturn = {"i:0:0", "i:0:1", "i:0:2", "i:0:3"}
+    a.labels = [[(bb[0] + 30, bb[1] + 80), "topstitch 2in", 4.0, 0.0, "1"]]
+    path = os.path.join(TMP, "structure.dxf")
+    dxfio.write_pattern(ps, path)
+    raw = open(path, "rb").read().decode("latin-1")
+    q = dxfio.read_pattern(path)
+    assert len(q.pieces) == len(ps.pieces), q.piece_names()
+    assert a.name + "#2" in q.piece_names(), q.piece_names()
+    qa = q.get(a.name, a.size)
+    assert qa.xturn and {"i:0:0", "i:0:1", "i:0:2", "i:0:3"} <= qa.xturn, qa.xturn
+    assert any(l[1] == "topstitch 2in" for l in qa.labels), qa.labels
+    assert "\nLINE\n  8\n4\n" not in raw.replace("\r\n", "\n")
+
+
+# ---------------------------------------------------------------- repair before grading, output labels
+def _hooked_back():
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    f = ps.get("BACK", "M")
+    n0 = len(f.boundary)
+    k = 6
+    a, c = f.boundary[k], f.boundary[k + 1]
+    L = geom.dist(a, c)
+    u = ((c[0] - a[0]) / L, (c[1] - a[1]) / L)
+    hook = [(a[0] + u[0] * 10.2, a[1] + u[1] * 10.2), (a[0] + u[0] * 10.0 + 0.01, a[1] + u[1] * 10.0)]
+    dup = (a[0] + 0.01, a[1])
+    f.boundary = f.boundary[:k + 1] + [dup] + hook + f.boundary[k + 1:]
+    f.turn = {t + 3 if t > k else t for t in f.turn}
+    return ps, f, n0
+
+
+def test_repair_removes_hooks_and_doubled_points_keeps_corners():
+    import repair
+    ps, f, n0 = _hooked_back()
+    q, idx, fixes, fails = repair.repair_piece(f)
+    assert len(q.boundary) == n0 + 1, (len(q.boundary), n0)      # the doubled point and the hook tip go
+    assert not geom.self_intersections(q.boundary)
+    assert len(q.turn) == len(f.turn), (q.turn, f.turn)
+    assert any("móc" in x for x in fixes) and any("trùng" in x for x in fixes), fixes
+    assert not [x for x in fails if "gai" in x], fails
+    # a real spike (two long legs) is never cut: the pattern maker fixes it
+    g = ps.get("FRONT", "M")
+    a = g.boundary[6]
+    g.boundary = g.boundary[:7] + [(a[0] + 40, a[1] + 1), (a[0] + 0.5, a[1])] + g.boundary[7:]
+    q2, _, fx2, fl2 = repair.repair_piece(g)
+    assert len(q2.boundary) == len(g.boundary) and fl2, (fx2, fl2)
+
+
+def test_repair_moves_lone_sew_line_notches_keeps_paired_ones():
+    import repair
+    ps = dxfio.read_pattern(os.path.join(EX, "tee_base_M.dxf"))
+    p = next(x for x in ps.pieces if x.sew)
+    sew = p.sew[0]
+    m1, m2 = sew[len(sew) // 4], sew[len(sew) // 2]
+    foot = geom.project(p.boundary, m2)[1]
+    p.notches = [dict(p.notches[0], pt=m1) if p.notches else {"pt": m1, "type": "slit"},
+                 {"pt": m2, "type": "slit"}, {"pt": foot, "type": "slit"}]
+    q, _, fixes, fails = repair.repair_piece(p)
+    offs = sorted(round(geom.project(q.boundary, n["pt"])[2], 1) for n in q.notches)
+    assert offs[0] == 0 and offs[1] == 0, offs                    # the lone one is on the cut line now
+    assert offs[2] > 1, offs                                      # the paired marker stays on the sew line
+    assert any("dời 1 dấu bấm" in x for x in fixes), fixes
+
+
+def test_grade_repairs_the_base_and_writes_the_labels_asked():
+    ps, f, n0 = _hooked_back()
+    job = os.path.join(TMP, "labels")
+    os.makedirs(job)
+    src = os.path.join(job, "hook.dxf")
+    dxfio.write_pattern(ps, src)
+    out = os.path.join(job, "out")
+    args = ["--spec", os.path.join(EX, "spec.csv"), "--map", os.path.join(EX, "pom_map.json"), "--out", out]
+    assert datpm.main(["grade", src] + args + ["--size-names", "S=SS", "--piece-names", "FRONT=BACK,BACK=FRONT"]) in (0, 1)
+    rep = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+    assert "Sửa rập gốc trước khi nhảy size" in rep and "CHƯA NHẢY SIZE" not in rep
+    dx = [x for x in os.listdir(out) if x.endswith(".dxf")][0]
+    raw = dxfio.read_graded(os.path.join(out, dx))
+    assert "SS" in raw.sizes and "S" not in raw.sizes, raw.sizes
+    # names swapped in the file: the written FRONT is the customer's BACK (fewer points after repair)
+    assert len(raw.get("FRONT", "M").boundary) == n0 + 1, len(raw.get("FRONT", "M").boundary)
+    assert not any(geom.self_intersections(p.boundary) for p in raw.pieces)
+    # inside the skill the customer's names and sizes are kept: check reads the file back with them
+    assert datpm.main(["check", src] + args) in (0, 1)
+    rep = open(os.path.join(out, "BAO_CAO_KIEM_TRA.md"), encoding="utf-8").read()
+    assert "Không đo được" not in rep.split("## 3")[0] if "## 3" in rep else True
+    # rename afterwards: labels change, the grading stays
+    assert datpm.main(["rename", src, "--out", out, "--size-names", "S=XS1"]) == 0
+    raw = dxfio.read_graded(os.path.join(out, dx))
+    assert "XS1" in raw.sizes and len(raw.sizes) == 4, raw.sizes
+
+
 if __name__ == "__main__":
     import io
     import contextlib

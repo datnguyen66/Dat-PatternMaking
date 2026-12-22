@@ -219,7 +219,13 @@ def parse_structure(pairs):
                                "ents": [], "layer": gv(e, 8, "0")}
                     elif t == "ENDBLK":
                         if cur is not None:
-                            blocks[cur["name"]] = cur
+                            # two blocks with one name (a CAD export of a lining named like its shell
+                            # piece): keep both, never let the second overwrite the first
+                            key, k = cur["name"], 1
+                            while key in blocks:
+                                k += 1
+                                key = "%s\x00%d" % (cur["name"], k)
+                            blocks[key] = cur
                         cur = None
                     elif cur is not None:
                         cur["ents"].append(e)
@@ -307,7 +313,7 @@ def entity_items(ents):
             if t == "ATTDEF" and not txt:
                 txt = gv(e, 3, "")
             items.append({"type": "TEXT", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
-                          "text": txt})
+                          "text": txt, "h": gv(e, 40, 0.0, float), "rot": gv(e, 50, 0.0, float)})
         elif t == "MTEXT":
             parts = [v for c, v in e if c == 3] + [v for c, v in e if c == 1]
             items.append({"type": "TEXT", "layer": layer, "pt": (gv(e, 10, 0.0, float), gv(e, 20, 0.0, float)),
@@ -415,6 +421,7 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
     raw_texts = []
     grade_texts = []
     annotations = []
+    labels = []
     for t in texts:
         for line in str(t["text"]).split("\n"):
             line = line.strip()
@@ -431,6 +438,8 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
                     info.setdefault(k, v)
             elif t.get("code") == L_ANNOT:
                 annotations.append(line)
+            else:
+                labels.append([t["pt"], line, t.get("h", 0.0) or 0.0, t.get("rot", 0.0) or 0.0, str(t.get("layer", "1"))])
             raw_texts.append(line)
 
     # boundary
@@ -463,6 +472,7 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
     p.rotation = info.get("rotation", "")
     p.texts = raw_texts
     p.annotations = annotations
+    p.labels = labels
     p.extra = {k: v for k, v in info.items() if k not in ("name", "size", "qty", "material", "category", "rotation")}
 
     def nearest_vertex(pt):
@@ -528,6 +538,24 @@ def build_piece(items, name_hint, layer_map, tol, warnings):
     for it in by.get(L_DRILL, []):
         if it["type"] in ("POINT", "CIRCLE"):
             p.drills.append(it["pt"])
+    # point types of the internal and sew lines (the CAD draws a line through its curve points as a
+    # smooth curve and keeps its turn points sharp: a pleat zigzag must keep its turn points, or
+    # the CAD rounds it into loops)
+    typed = [it["pt"] for c in (L_TURN, L_CURVE) for it in by.get(c, []) if it["type"] == "POINT"]
+    turns = [it["pt"] for it in by.get(L_TURN, []) if it["type"] == "POINT"]
+    lines = [("i", L, l) for L, l in enumerate(p.internal)] + [("s", L, l) for L, l in enumerate(p.sew)]
+
+    def on_lines(pt):
+        for kind, L, l in lines:
+            for V, q in enumerate(l):
+                if geom.dist(pt, q) <= tol:
+                    yield "%s:%d:%d" % (kind, L, V)
+    if any(True for pt in typed for _ in on_lines(pt)):
+        p.xturn = set()
+        for pt in turns:
+            p.xturn.update(on_lines(pt))
+    if any(it["type"] == "PL" for c in NOTCH_TYPES for it in by.get(c, [])):
+        p.extra["notch_slits"] = True
     attach_grade_texts(p, grade_texts, tol)
     return p, info, raw_texts
 
@@ -643,7 +671,8 @@ def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None, enc
     tol = max(1e-4, diag * 2e-5)
 
     used_blocks = 0
-    for name, b in blocks.items():
+    for key, b in blocks.items():
+        name = b["name"]
         if name.startswith("*"):
             continue
         items = entity_items(b["ents"])
@@ -705,14 +734,20 @@ def read_pattern(path, layer_map=None, units=None, size_list=None, rul=None, enc
     ps.encoding = LAST_ENCODING["encoding"]
     ps.warnings = warnings
     ps.order_sizes(size_list)
-    # duplicate name/size
+    # duplicate name/size: two different pieces with one name (a lining named like its shell piece).
+    # Never drop one: the k-th piece of that name in a size becomes "name#k" (same k in every size,
+    # in the file's order), the CAD shows it, the user renames it.
     seen = {}
     for p in pieces:
         key = (p.name.upper(), p.size)
         seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            p.extra = dict(p.extra or {}, original_name=p.name)
+            p.name = "%s#%d" % (p.name, seen[key])
     for (nm, sz), c in seen.items():
         if c > 1:
-            warnings.append("piece %s size %s appears %d times: rename the blocks or the 'Piece Name' texts" % (nm, sz, c))
+            warnings.append("piece %s size %s appears %d times: kept as %s" % (
+                nm, sz, c, ", ".join([nm] + ["%s#%d" % (nm, k) for k in range(2, c + 1)])))
     if rul:
         ps.rules = read_rul(rul, unit)["rules_mm"]
     return ps
@@ -905,6 +940,14 @@ class DxfWriter:
         return (self.pair(0, "TEXT") + self.pair(8, layer) + self.pair(10, self.c(p[0])) + self.pair(20, self.c(p[1])) +
                 self.pair(30, "0.0") + self.pair(40, self.c(h)) + self.pair(1, s))
 
+    def text_r(self, layer, p, s, h, rot):
+        s = str(s).replace("\n", " ")
+        out = (self.pair(0, "TEXT") + self.pair(8, layer) + self.pair(10, self.c(p[0])) + self.pair(20, self.c(p[1])) +
+               self.pair(30, "0.0") + self.pair(40, self.c(h)) + self.pair(1, s))
+        if rot:
+            out += self.pair(50, "%.4f" % rot)
+        return out
+
     def polyline(self, layer, pts, closed):
         s = self.pair(0, "POLYLINE") + self.pair(8, layer) + self.pair(66, "1") + self.pair(10, "0.0") + self.pair(20, "0.0") + self.pair(30, "0.0") + self.pair(70, "1" if closed else "0")
         for p in pts:
@@ -920,6 +963,8 @@ class DxfWriter:
         for n in p.notches:
             code = {v: k for k, v in NOTCH_TYPES.items()}.get(n.get("type", "slit"), 4)
             body += self.point(str(code), n["pt"])
+            if not (p.extra or {}).get("notch_slits"):
+                continue      # the source gives its notches as points only: no lines added
             # short slit pointing inside the piece
             s, q, d, seg = geom.project(p.boundary, n["pt"])
             a = p.boundary[seg]
@@ -928,15 +973,29 @@ class DxfWriter:
             nx, ny = -(b[1] - a[1]) / L, (b[0] - a[0]) / L
             if geom.signed_area(p.boundary) < 0:
                 nx, ny = -nx, -ny
-            body += self.line(str(code), q, (q[0] + nx * notch_len, q[1] + ny * notch_len))
+            # the slit starts AT the notch point (a notch placed on the sew line stays there): starting
+            # it on the cut line made a second notch when the file is read back
+            o = n["pt"]
+            d0 = geom.project(p.boundary, o)[2]
+            ends = [(o[0] + sx * nx * notch_len, o[1] + sx * ny * notch_len) for sx in (1, -1)]
+            # inside the piece and further from the cut line than the notch itself, so the reader takes
+            # the notch point (the end nearer the cut line) and not the tip of the slit
+            e = max(ends, key=lambda t: (geom.contains(p.boundary, t), geom.project(p.boundary, t)[2] > d0, geom.project(p.boundary, t)[2]))
+            body += self.line(str(code), o, e)
         if p.grain:
             body += self.line("7", p.grain[0], p.grain[1])
         if p.mirror:
             body += self.line("6", p.mirror[0], p.mirror[1])
-        for l, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)):
+        for L, (l, cl) in enumerate(zip(p.sew, p.sew_closed or [True] * len(p.sew))):
             body += self.polyline("14", l, cl)
-        for l in p.internal:
+            if p.xturn is not None:
+                for V, q in enumerate(l):
+                    body += self.point("2" if "s:%d:%d" % (L, V) in p.xturn else "3", q)
+        for L, l in enumerate(p.internal):
             body += self.polyline("8", l, False)
+            if p.xturn is not None:
+                for V, q in enumerate(l):
+                    body += self.point("2" if "i:%d:%d" % (L, V) in p.xturn else "3", q)
         for l in p.cutouts:
             body += self.polyline("11", l, True)
         for d in p.drills:
@@ -955,6 +1014,8 @@ class DxfWriter:
             lines.append("Rotation: %s" % p.rotation)
         for k2, ln in enumerate(lines):
             body += self.text("1", (cx - 20 * h / 3, cy - k2 * h * 1.6), ln, h)
+        for l in p.labels:
+            body += self.text_r(l[4] or "1", l[0], l[1], l[2] or h, l[3] or 0.0)
         for a in p.annotations:
             body += self.text("15", (cx - 20 * h / 3, cy - (len(lines) + 1) * h * 1.6), "Annotation: %s" % a, h)
         if with_grade:
@@ -1030,11 +1091,16 @@ def write_pattern(ps, path, unit="mm", sizes=None, with_grade=False, style=None,
         w.add_text((0, -70), "Grade Rule Table: %s" % (ps.grade_table or "DATPM"))
     used = set()
     y = 0.0
+    rows = []
     for name in ps.piece_names():
+        # every piece of that name (two different pieces may share one name): one row each
+        n = max(sum(1 for p in ps.pieces if p.name.upper() == name.upper() and str(p.size) == str(s)) for s in sizes) if sizes else 0
+        for k in range(n):
+            rows.append([([p for p in ps.pieces if p.name.upper() == name.upper() and str(p.size) == str(s)] + [None] * (k + 1))[k] for s in sizes])
+    for row in rows:
         x = 0.0
         row_h = 0.0
-        for s in sizes:
-            p = ps.get(name, s)
+        for p in row:
             if p is None:
                 continue
             bn = block_name(p.name, p.size, used)
@@ -1198,11 +1264,12 @@ def write_graded(ps, path, unit="in", base=None, style=None, encoding=None, like
         xv = {}
         for key, pt in b.xpoints():
             xv[key] = {s: (dv(pt, per[s].xget(key)) if per[s] is not None else (0.0, 0.0)) for s in sizes}
+        # internal lines (pleat lines, pockets...): a rule on EVERY point. CAD systems do not agree on
+        # how to move an internal point without a rule (Optitex leaves it where it is, so pleat lines
+        # fan out across the sizes); the outline is where the rule-free curve points matter
         for L, line in enumerate(b.internal):
-            vals = {V: xv["i:%d:%d" % (L, V)] for V in range(len(line))}
-            init = [0, len(line) - 1] + ([k for k in range(1, len(line) - 1) if geom.angle_at(line, k) < 165] if len(line) > 2 else [])
-            for V in sorted(fewest_keys(line, vals, sizes, init, closed=False, tol=tol)):
-                q.xgrade["i:%d:%d" % (L, V)] = rule_for(vals[V])
+            for V in range(len(line)):
+                q.xgrade["i:%d:%d" % (L, V)] = rule_for(xv["i:%d:%d" % (L, V)])
         for I in range(len(b.drills)):
             q.xgrade["d:%d" % I] = rule_for(xv["d:%d" % I])
         for L, (line, cl) in enumerate(zip(b.sew, b.sew_closed or [True] * len(b.sew))):

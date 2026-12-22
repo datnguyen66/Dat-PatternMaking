@@ -25,6 +25,7 @@ rename always go on from the last result. --new starts again from the original f
 Python 3.9+, standard library only. Exit code 1 when the pattern is NOT READY.
 """
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -40,6 +41,7 @@ import grade  # noqa: E402
 import measure  # noqa: E402
 import model  # noqa: E402
 import names  # noqa: E402
+import repair  # noqa: E402
 import report  # noqa: E402
 import specgrade  # noqa: E402
 import spec as specmod  # noqa: E402
@@ -58,6 +60,52 @@ def safe(s):
 
 
 # ---------------------------------------------------------------- the working folder
+def parse_pairs(text):
+    """'00=OO, 前片#2=前片' -> {"00": "OO", "前片#2": "前片"} (also ';' between pairs)."""
+    out = {}
+    for part in (text or "").replace(";", ",").split(","):
+        if not part.strip():
+            continue
+        if "=" not in part:
+            raise ValueError("'%s': write old=new" % part.strip())
+        k, v = part.split("=", 1)
+        if not k.strip() or not v.strip():
+            raise ValueError("'%s': write old=new" % part.strip())
+        out[k.strip()] = v.strip()
+    return out
+
+
+def relabel(ps, pieces=None, sizes=None, inverse=False):
+    """Copy of ps with the piece names and size labels shown in the file changed (output labels).
+    Inside the skill the names of the customer's file are kept (the POM map, the spec use them);
+    the labels are put on when the working pattern is written and taken off when it is read."""
+    pieces, sizes = dict(pieces or {}), dict(sizes or {})
+    if inverse:
+        pieces = {v: k for k, v in pieces.items()}
+        sizes = {v: k for k, v in sizes.items()}
+    if not pieces and not sizes:
+        return ps
+    out = copy.copy(ps)
+    out.meta = dict(ps.meta)
+    out.pieces = []
+    for p in ps.pieces:
+        q = p.transformed(lambda t: t)
+        q.name = pieces.get(p.name, p.name)
+        q.size = sizes.get(str(p.size), p.size)
+        out.pieces.append(q)
+    out.sizes = [sizes.get(str(s), s) for s in ps.sizes]
+    out.sample_size = sizes.get(str(ps.sample_size), ps.sample_size)
+    seen = {}
+    for p in out.pieces:
+        k = (p.name.upper(), str(p.size))
+        if k in seen:
+            raise ValueError("two pieces would both be called %s in size %s: give each piece its own name" % k)
+        seen[k] = 1
+    if len(set(out.sizes)) != len(out.sizes):
+        raise ValueError("two sizes would get the same label: %s" % ", ".join(out.sizes))
+    return out
+
+
 class GradingLost(ValueError):
     """Writing would throw the grading away: refused."""
 
@@ -144,13 +192,16 @@ class Work:
         why = grade.grading_lost(ps, self.state.get("sizes") or self.state.get("source_sizes"))
         if why:
             raise GradingLost(why)
+        ps_int = ps
+        lab = self.state.get("labels") or {}
+        ps = relabel(ps, lab.get("pieces"), lab.get("sizes"))
         name = self.stem() + "_DATPM.dxf"
         path = os.path.join(self.dir, name)
         tpl, trul = ps.meta.get("file"), ps.meta.get("rul")
         self.last_write = None
         rows = []
         lmp = os.path.abspath(layer_map) if layer_map else (self.state.get("read") or {}).get("layer_map")
-        if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1:
+        if tpl and trul and os.path.exists(tpl) and os.path.exists(trul) and len(ps.sizes) > 1 and ps is ps_int:
             tmp = os.path.join(self.dir, ".datpm_tmp.dxf")
             tmp_rul = os.path.splitext(tmp)[0] + ".rul"
             lm = None
@@ -178,7 +229,7 @@ class Work:
                 self.last_write = {"mode": "customer", "notes": notes, "summary": summ, "worst": worst, "problems": []}
                 self.state["pattern"] = name
                 self.state["read"] = rd
-                self.state["sizes"] = list(ps.sizes)
+                self.state["sizes"] = list(ps_int.sizes)
                 self.state["write_mode"] = "customer"
                 self.log(action, detail + " → `%s` + `%s` (định dạng file của khách, chỉ đổi số trong RUL: %d quy tắc đổi giá trị, "
                          "%d quy tắc tách, %d quy tắc thêm; đọc lại khớp từng điểm mọi size, lệch lớn nhất %.3f mm)" % (
@@ -200,7 +251,7 @@ class Work:
                 os.remove(old)
         self.state["read"] = {}
         self.state["pattern"] = name
-        self.state["sizes"] = list(ps.sizes)
+        self.state["sizes"] = list(ps_int.sizes)
         self.state["write_mode"] = "astm"
         worst, probs = self.verify(ps, path, {})
         self.last_write = {"mode": "astm", "worst": worst, "problems": probs}
@@ -285,7 +336,9 @@ def read_working(work, path=None):
     if rd.get("layer_map") and os.path.exists(rd["layer_map"]):
         with open(rd["layer_map"], encoding="utf-8") as f:
             lm = json.load(f)
-    return dxfio.read_graded(path or work.pattern_path(), layer_map=lm, units=rd.get("units"), encoding=rd.get("encoding"))
+    ps = dxfio.read_graded(path or work.pattern_path(), layer_map=lm, units=rd.get("units"), encoding=rd.get("encoding"))
+    lab = work.state.get("labels") or {}
+    return relabel(ps, lab.get("pieces"), lab.get("sizes"), inverse=True)
 
 
 def load_spec(a):
@@ -655,6 +708,24 @@ def cmd_check(a):
     return 0 if ok else 1
 
 
+def set_labels(work, a):
+    """--piece-names / --size-names: the names the written file shows (kept in the working folder)."""
+    pl, sl = parse_pairs(getattr(a, "piece_names", None)), parse_pairs(getattr(a, "size_names", None))
+    if not pl and not sl:
+        return False
+    lab = work.state.setdefault("labels", {})
+    if pl:
+        lab.setdefault("pieces", {}).update(pl)
+    if sl:
+        lab.setdefault("sizes", {}).update(sl)
+    work.save_state()
+    return True
+
+
+def repair_rows(rows):
+    return ["- **%s** %s: %s" % ("ĐÃ SỬA" if r["level"] == "FIXED" else LV_VI[r["level"]], r["piece"], r["msg"]) for r in rows]
+
+
 def cmd_grade(a):
     """Grade the working pattern from the customer's spec."""
     work = Work(a)
@@ -670,6 +741,23 @@ def cmd_grade(a):
     work.out_units = getattr(a, "out_units", None)
     work.rule_tol = getattr(a, "rule_tol", None)
     use_rul = bool(ps.meta.get("rul")) and len(ps.sizes) > 1 and not a.regrade
+    set_labels(work, a)
+    fixrows = []
+    if use_rul:
+        print("Rập có RUL của khách: không tự sửa điểm (số điểm phải giữ như RUL), lỗi rập được báo ở dưới.")
+    elif not a.no_fix:
+        # repair the base size first: doubled points, hooks, tiny loops, notches on the sew line.
+        # Graded, each of them grows into a visible fault in every size.
+        print("Sửa rập gốc trước khi nhảy (size %s)..." % base)
+        ps, rmaps, fixrows = repair.repair_base(ps, base)
+        pmap, rnotes = repair.remap_map(pmap, rmaps, ps, base)
+        fixrows = [r for r in fixrows if r["level"] == "FIXED"]
+        for r in fixrows:
+            print("  ĐÃ SỬA %s: %s" % (r["piece"], r["msg"]))
+        for n in rnotes:
+            print("  map: " + n)
+        if not fixrows:
+            print("  rập gốc sạch, không phải sửa gì")
     print("Kiểm tra trước khi nhảy size (size gốc %s)..." % base)
     pre = specgrade.precheck(ps, pmap, sp, base)
     if use_rul:
@@ -712,7 +800,9 @@ def cmd_grade(a):
     res = measure_all(back, pmap, sp, a)
     ok = verdict_of(res, issues)
     intro = ["**Kết luận: %s**" % ("ĐẠT: đã nhảy size, mọi POM và đường may đúng thông số, dáng giữ như size gốc" if ok else "CHƯA ĐẠT: xem các mục dưới"),
-             "", "> Size gốc **%s không bị sửa**. Rập làm việc: `%s` + `.rul` (các size lồng trên một chi tiết)." % (base, work.state["pattern"])]
+             "", "> Size gốc **%s %s**. Rập làm việc: `%s` + `.rul` (các size lồng trên một chi tiết)." % (
+                 base, "giữ nguyên dáng và số đo, chỉ sửa %d lỗi vẽ (mục \"Sửa rập gốc trước khi nhảy size\")" % len(fixrows) if fixrows
+                 else "không bị sửa", work.state["pattern"])]
     sts = [st for s in sizes for st in info["sizes"].get(s, [])]
     rul_body, rul_sheet = rul_section(ps, back, info, base, a) if use_rul else ([], None)
     lw = getattr(work, "last_write", None) or {}
@@ -740,6 +830,11 @@ def cmd_grade(a):
     body += ["- **%s** %s %s: %s" % (LV_VI[r["level"]], r["piece"], r["size"], r["msg"]) for r in sw]
     sec = [("Kiểm tra trước khi nhảy size", ["- **%s** %s: %s" % (LV_VI[r["level"]], r["piece"], r["msg"]) for r in pre] or ["Không thấy vấn đề."]),
            ("Nhảy size và kiểm tra dáng", body)]
+    if fixrows:
+        sec.insert(0, ("Sửa rập gốc trước khi nhảy size", [
+            "Những lỗi vẽ dưới đây không thấy trên màn hình nhưng khi nhảy size sẽ to ra ở mọi size (vòng nhỏ, chi tiết lạ mọc ra, "
+            "dấu bấm cắt vào trong chi tiết). Skill đã sửa trên size gốc trước khi nhảy; không điểm nào dời quá chính lỗi đó "
+            "(dưới 0,6 mm), dáng rập giữ nguyên. File gốc của khách không bị sửa. Tắt bằng `--no-fix`.", ""] + repair_rows(fixrows)))
     if cad_body:
         sec.append(("Đối chiếu sau khi import vào CAD", cad_body))
     nxt = ["Mở `%s` trong CAD (để file `.rul` cùng thư mục) và xem chồng size; hình chồng size: `hinh/chong_size_<chi tiết>.svg`." % work.state["pattern"],
@@ -835,6 +930,25 @@ def cmd_rename(a):
     """Piece names in Vietnamese without accents, in the working pattern."""
     work = Work(a)
     work.rule_tol = getattr(a, "rule_tol", None)
+    if getattr(a, "piece_names", None) or getattr(a, "size_names", None):
+        have = work.pattern_path() and os.path.exists(work.pattern_path())
+        ps = read_working(work) if have else None     # read with the old labels, before they change
+        if ps is not None:
+            ps.meta["file"] = work.pattern_path()
+            relabel(ps, *[dict((work.state.get("labels") or {}).get(k, {}), **parse_pairs(getattr(a, v, None)))
+                          for k, v in (("pieces", "piece_names"), ("sizes", "size_names"))])   # refuse clashes before saving
+        set_labels(work, a)
+        lab = work.state["labels"]
+        rows = [[o, n] for o, n in lab.get("pieces", {}).items()] + [["size " + o, "size " + n] for o, n in lab.get("sizes", {}).items()]
+        print(report.md_table(["Trong file gốc", "File xuất ra"], rows))
+        if ps is None:
+            print("Chưa có rập làm việc: tên mới được ghi khi chạy `grade`.")
+            work.log("rename", "đặt tên: %s (ghi khi nhảy size)" % ", ".join("%s → %s" % (o, n) for o, n in rows))
+            return 0
+        ps.sample_size = ps.sample_size or (ps.sizes[len(ps.sizes) // 2] if ps.sizes else "")
+        work.save_pattern(ps, "rename", "đặt tên: %s" % ", ".join("%s → %s" % (o, n) for o, n in rows))
+        print("Đã ghi tên mới vào %s." % work.pattern_path())
+        return 0
     ps = load_pattern(work, a)
     mapping, notes = names.rename_pieces(ps, names.load_glossary(a.name_map))
     for n in notes:
@@ -923,6 +1037,10 @@ def main(argv=None):
     p.add_argument("--map", required=True)
     p.add_argument("--grade-sizes", help="only these sizes, comma separated (default: every size of the spec)")
     p.add_argument("--force", action="store_true", help="grade even when the check before grading found errors")
+    p.add_argument("--no-fix", action="store_true", help="do not repair the base size before grading (doubled points, "
+                   "hooks, tiny loops, notches on the sew line)")
+    p.add_argument("--piece-names", help="names the written file shows, old=new pairs: \"前片#2=前片,前片=LOT TRUOC\"")
+    p.add_argument("--size-names", help="size labels the written file shows, old=new pairs: \"00=OO\"")
     p.add_argument("--regrade", action="store_true", help="base size + RUL: ignore the customer's grade steps and grade again "
                    "from the spec only (default: keep the RUL steps, correct only the sizes that miss the spec)")
     p.add_argument("--out-units", choices=["in", "mm"], help="unit of the written DXF + RUL when the customer sent no RUL "
@@ -933,6 +1051,9 @@ def main(argv=None):
     p = sub.add_parser("rename", help="piece names in Vietnamese, no accents, upper case")
     common(p)
     p.add_argument("--name-map", help="JSON glossary, e.g. {\"领座\": \"Chân cổ\"}")
+    p.add_argument("--piece-names", help="give these names exactly, old=new pairs (names of the customer's file): "
+                   "\"前片#2=前片,前片=LOT TRUOC\"; no Vietnamese translation then")
+    p.add_argument("--size-names", help="size labels the file shows, old=new pairs: \"00=OO\"")
     p.add_argument("--rule-tol", type=float, help="mm (default 0.05): a point gets its own grade rule only when the CAD's "
                    "proportional move would miss it by more than this. 0.3 drops the rules on curve points of a pattern drawn size by size")
     p.set_defaults(fn=cmd_rename)

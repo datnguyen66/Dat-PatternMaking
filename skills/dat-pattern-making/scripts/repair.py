@@ -1,12 +1,19 @@
-"""Clean a pattern before grading or correcting it. Pure standard library.
+"""Repair a pattern before grading it (sửa rập trước khi nhảy size). Pure standard library.
 
 A pattern from a customer or another CAD system often carries small faults that do not show on
-screen but break grading: duplicated points, out-and-back spikes, tiny loops where an outline
-crosses itself, notches floating beside the cut line, sew lines with doubled points. Grading such a
-piece spreads the fault to every size (outlines that cross in the nest, curves that kink).
+screen but break grading and make the CAD draw strange shapes in the graded sizes:
 
-repair_set() fixes what can be fixed without changing the shape (each fix is logged with its size),
-and lists as FAIL what must be fixed in the CAD system by the pattern maker. Vertex numbers change
+- doubled points (two points less than 0.05 mm apart) on the cut line, the sew line or an internal
+  line: the CAD sees a zero-length segment, the curve through it turns back on itself;
+- hooks: the line goes on and comes back by a fraction of a millimetre (a 0.03 mm zigzag at the top
+  of a pleat). Graded, the hook grows into a visible loop, a "small piece" sticking out of the outline;
+- tiny loops where the outline crosses itself;
+- notches put on the sew line instead of the cut line: they show inside the piece and are cut there;
+- a notch twice on the same spot.
+
+repair_piece() removes these without changing the shape (no point moves more than the fault itself,
+a removed corner hands its corner type to the point that replaces it), and lists what cannot be
+fixed without the pattern maker (a real spike, a big loop, no grain line). Vertex numbers change
 when points are removed: remap_map() renumbers the POM map so named points stay on the same corner.
 """
 import copy
@@ -14,220 +21,257 @@ import math
 
 import geom
 
-DUP_TOL = 0.02        # mm: points closer than this are the same point
-SPIKE_ANGLE = 2.0     # degrees: the outline goes out and comes straight back
-LOOP_AREA = 25.0      # mm2: a self-crossing loop smaller than this is cut off (0.25 cm2)
+DUP_TOL = 0.05        # mm: points closer than this are the same point
+HOOK_LEG = 0.6        # mm: a turn-back shorter than this is a drawing fault (a hook), not a shape
+HOOK_ANGLE = 12.0     # degrees: the line turns back on itself (angle between the two legs)
+SPIKE_ANGLE = 8.0     # degrees: sharper than this with two long legs = a real spike, the pattern maker fixes it
+LOOP_SIZE = 2.0       # mm: a self-crossing loop that fits in a box this size is cut off; a bigger one is a shape
+ON_LINE = 0.3         # mm: a notch this close to a line is on it
 NOTCH_SNAP = 5.0      # mm: a notch this close to the cut line is moved onto it
 
 
-def _clean_indices(pts, turn):
-    """Indices to keep: drop duplicates and out-and-back spikes. Returns (keep, log)."""
+def _angle(a, b, c):
+    v1 = (a[0] - b[0], a[1] - b[1])
+    v2 = (c[0] - b[0], c[1] - b[1])
+    l1, l2 = math.hypot(*v1), math.hypot(*v2)
+    if l1 < 1e-9 or l2 < 1e-9:
+        return 180.0, l1, l2
+    cosv = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
+    return math.degrees(math.acos(cosv)), l1, l2
+
+
+def clean_line(pts, closed=True, turn=()):
+    """Remove doubled points and hooks from a line.
+
+    Returns (new points, index map {old: new}, new turn set, log [(kind, old index, point)]).
+    A removed point maps to the point it was merged into; a removed turn point hands its turn to it.
+    """
     n = len(pts)
-    keep = list(range(n))
+    alive = list(range(n))
+    into = {}                       # removed old index -> old index it merged into
+    turn = set(turn)
     log = []
+    minimum = 3 if closed else 2
     changed = True
-    while changed and len(keep) > 3:
+    while changed and len(alive) > minimum:
         changed = False
-        # duplicates (keep the turn point if one of the two is a turn point)
-        for t in range(len(keep)):
-            i, j = keep[t], keep[(t + 1) % len(keep)]
+        m = len(alive)
+        rng = range(m) if closed else range(m - 1)
+        for t in rng:                                   # doubled points
+            i, j = alive[t], alive[(t + 1) % m]
             if geom.dist(pts[i], pts[j]) <= DUP_TOL:
-                drop = j if (i in turn or j not in turn) else i
-                keep.remove(drop)
+                # keep a turn point, and the first/last point of an open line
+                if (not closed and t + 1 == m - 1) or (j in turn and i not in turn):
+                    drop, keep = i, j
+                else:
+                    drop, keep = j, i
+                if not closed and alive.index(drop) == 0:
+                    drop, keep = keep, drop
+                alive.remove(drop)
+                into[drop] = keep
+                if drop in turn:
+                    turn.discard(drop)
+                    turn.add(keep)
                 log.append(("dup", drop, pts[drop]))
                 changed = True
                 break
         if changed:
             continue
-        # spikes: interior angle close to 0
-        for t in range(len(keep)):
-            a, b, c = keep[t - 1], keep[t], keep[(t + 1) % len(keep)]
-            v1 = (pts[a][0] - pts[b][0], pts[a][1] - pts[b][1])
-            v2 = (pts[c][0] - pts[b][0], pts[c][1] - pts[b][1])
-            l1, l2 = (v1[0] ** 2 + v1[1] ** 2) ** 0.5, (v2[0] ** 2 + v2[1] ** 2) ** 0.5
-            if l1 < 1e-9 or l2 < 1e-9:
-                continue
-            cosv = max(-1.0, min(1.0, (v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)))
-            if math.degrees(math.acos(cosv)) < SPIKE_ANGLE:
-                keep.remove(b)
-                log.append(("spike", b, pts[b]))
+        rng = range(m) if closed else range(1, m - 1)
+        for t in rng:                                   # hooks
+            a, b, c = alive[t - 1], alive[t], alive[(t + 1) % m]
+            ang, l1, l2 = _angle(pts[a], pts[b], pts[c])
+            if ang < HOOK_ANGLE and min(l1, l2) <= HOOK_LEG:
+                near = a if l1 <= l2 else c
+                alive.remove(b)
+                into[b] = near
+                if b in turn:
+                    turn.discard(b)
+                    turn.add(near)
+                log.append(("hook", b, pts[b]))
                 changed = True
                 break
-    return keep, log
+    pos = {o: k for k, o in enumerate(alive)}
+
+    def final(o):
+        seen = 0
+        while o not in pos and seen < n:
+            o = into[o]
+            seen += 1
+        return pos.get(o, 0)
+
+    idx = {o: final(o) for o in range(n)}
+    return [pts[o] for o in alive], idx, {pos[t] for t in turn if t in pos}, log
 
 
-def _cut_small_loops(pts):
-    """Cut tiny loops where the outline crosses itself. Returns (new pts, index map old->new or None, log, big)."""
+def _cut_small_loops(pts, turn):
+    """Cut tiny loops where the outline crosses itself.
+    Returns (new pts, index map {old: new}, new turn set, log, crossings left)."""
+    idx = {k: k for k in range(len(pts))}
     log = []
-    big = []
-    for _ in range(20):
+    for _ in range(30):
         xs = geom.self_intersections(pts, limit=50)
         if not xs:
-            break
-        i, j, q = xs[0]
-        n = len(pts)
-        inner = pts[i + 1:j + 1]            # loop i+1..j
-        outer = pts[j + 1:] + pts[:i + 1]   # the other side
-        loop, keep_inner = (inner, False) if abs(geom.area([q] + inner)) <= abs(geom.area([q] + outer)) else (outer, True)
-        if abs(geom.area([q] + loop)) > LOOP_AREA:
-            big = xs
-            break
-        if not keep_inner:
-            new = pts[:i + 1] + [q] + pts[j + 1:]
+            return pts, idx, turn, log, []
+        done = False
+        for i, j, q in xs:
+            inner = pts[i + 1:j + 1]                        # the loop i+1..j
+            outer = pts[j + 1:] + pts[:i + 1]
+            xs_, ys_ = [t[0] for t in inner + [q]], [t[1] for t in inner + [q]]
+            if abs(geom.area([q] + inner)) <= abs(geom.area([q] + outer)) and len(inner) < len(pts) - 3 \
+                    and max(max(xs_) - min(xs_), max(ys_) - min(ys_)) <= LOOP_SIZE:
+                new = pts[:i + 1] + [q] + pts[j + 1:]
+                step = {}
+                for k in range(len(pts)):
+                    step[k] = k if k <= i else (i + 1 if k <= j else k - (j - i) + 1)
+                was_turn = any(k in turn for k in range(i + 1, j + 1))
+                turn = {step[k] for k in turn}
+                if was_turn:
+                    turn.add(i + 1)
+                idx = {o: step[v] for o, v in idx.items()}
+                log.append((q, j - i))
+                pts = new
+                done = True
+                break
+        if not done:
+            return pts, idx, turn, log, xs
+    return pts, idx, turn, log, geom.self_intersections(pts, limit=50)
+
+
+def _remap_keys(d, kind, line_maps):
+    """Re-key {"i:L:V": x} / set of "i:L:V" after the vertices of line L were renumbered."""
+    if d is None:
+        return None
+    is_set = isinstance(d, set)
+    out = set() if is_set else {}
+    for key in d:
+        parts = str(key).split(":")
+        if len(parts) == 3 and parts[0] == kind and int(parts[1]) in line_maps:
+            L, V = int(parts[1]), int(parts[2])
+            nk = "%s:%d:%d" % (kind, L, line_maps[L].get(V, V))
         else:
-            new = [q] + pts[i + 1:j + 1]
-        log.append(("loop", i, q, len(pts) - len(new)))
-        pts = new
-    return pts, log, big
+            nk = key
+        if is_set:
+            out.add(nk)
+        else:
+            out.setdefault(nk, d[key])
+    return out
 
 
-def repair_piece(p):
-    """Returns (repaired piece, index map {old vertex: new vertex}, fixes[], fails[])."""
+def repair_piece(p, move_notches=True):
+    """Returns (repaired piece, boundary index map {old vertex: new vertex}, fixes[], fails[])."""
     fixes, fails = [], []
     q = p.transformed(lambda x: x)
-    pts = list(p.boundary)
-    keep, log = _clean_indices(pts, p.turn)
-    for kind, k, pt in log:
-        fixes.append("%s point %d at (%.1f, %.1f) removed" % ("duplicate" if kind == "dup" else "spike (out-and-back)", k, pt[0], pt[1]))
-    idx = {}
-    pos = {old: new for new, old in enumerate(keep)}
-    for old in range(len(pts)):
-        if old in pos:
-            idx[old] = pos[old]
-        else:  # removed: maps to the nearest kept point
-            idx[old] = min(range(len(keep)), key=lambda t: geom.dist(pts[keep[t]], pts[old]))
-    newpts = [pts[k] for k in keep]
-    turn = {idx[k] for k in p.turn}
-    gr = {}
-    for k, r in p.grade.items():
-        gr.setdefault(idx[k], r)
-    # small self-crossing loops
-    cut, llog, big = _cut_small_loops(newpts)
-    if llog:
-        # rebuild the index map by position (loops only remove points)
-        m2 = {}
-        for t, x in enumerate(newpts):
-            m2[t] = min(range(len(cut)), key=lambda u: geom.dist(cut[u], x))
-        idx = {o: m2[n] for o, n in idx.items()}
-        turn = {m2[t] for t in turn}
-        gr = {m2[t]: r for t, r in gr.items()}
-        for _, i, xq, nrem in llog:
-            fixes.append("small loop where the outline crosses itself near (%.1f, %.1f) cut off (%d point(s))" % (xq[0], xq[1], nrem))
-        newpts = cut
-    if big:
-        fails.append("outline crosses itself near (%.1f, %.1f): the loop is too big to cut automatically, fix it in the CAD system"
-                     % (big[0][2][0], big[0][2][1]))
-    q.boundary = newpts
-    q.turn = turn
-    q.grade = gr
-    # sew lines: same cleaning (open lines only lose duplicates)
-    new_sew = []
-    for line, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)):
-        l2 = geom.dedupe(line, DUP_TOL, closed=cl)
-        if cl and len(l2) > 3:
-            k2, lg = _clean_indices(l2, set())
-            l2 = [l2[k] for k in k2]
-        if len(l2) != len(line):
-            fixes.append("sew line: %d doubled/spike point(s) removed" % (len(line) - len(l2)))
+    # cut line: doubled points and hooks, then tiny loops
+    pts, idx, turn, log = clean_line(list(p.boundary), True, p.turn)
+    nd = sum(1 for k in log if k[0] == "dup")
+    nh = len(log) - nd
+    if nd:
+        fixes.append("đường cắt: bỏ %d điểm trùng (cách nhau < %.2f mm)" % (nd, DUP_TOL))
+    if nh:
+        fixes.append("đường cắt: bỏ %d móc nhỏ (đường đi tới rồi quay lại < %.1f mm) tại %s" % (
+            nh, HOOK_LEG, ", ".join("(%.1f, %.1f)" % k[2] for k in log if k[0] == "hook")[:200]))
+    pts, idx2, turn, llog, left = _cut_small_loops(pts, turn)
+    idx = {o: idx2[v] for o, v in idx.items()}
+    for xq, nrem in llog:
+        fixes.append("đường cắt tự cắt một vòng nhỏ gần (%.1f, %.1f): cắt bỏ vòng (%d điểm)" % (xq[0], xq[1], nrem))
+    if left:
+        fails.append("đường cắt tự cắt gần (%.1f, %.1f), vòng quá lớn để tự sửa: sửa trong CAD" % (left[0][2][0], left[0][2][1]))
+    q.boundary, q.turn = pts, turn
+    q.grade = {}
+    for k, r in sorted(p.grade.items()):
+        q.grade.setdefault(idx[k], r)
+    for k in range(len(pts)):
+        ang = geom.angle_at(pts, k)
+        if ang < SPIKE_ANGLE and min(geom.dist(pts[k - 1], pts[k]), geom.dist(pts[k], pts[(k + 1) % len(pts)])) > HOOK_LEG:
+            fails.append("đường cắt có gai nhọn thật ở điểm %d (%.1f, %.1f), góc %.1f độ: sửa trong CAD" % (k, pts[k][0], pts[k][1], ang))
+    # sew lines and internal lines: doubled points and hooks; their turn/curve point types follow
+    sew_maps, new_sew, xt = {}, [], set(p.xturn) if p.xturn is not None else None
+    removed = 0
+    for L, (line, cl) in enumerate(zip(p.sew, p.sew_closed or [True] * len(p.sew))):
+        tset = {int(k.split(":")[2]) for k in (xt or ()) if k.startswith("s:%d:" % L)}
+        l2, m, _, lg = clean_line(list(line), cl, tset)
+        sew_maps[L] = m
+        removed += len(line) - len(l2)
         new_sew.append(l2)
-    q.sew = new_sew
-    # notches beside the cut line
-    nn = []
-    for n in p.notches:
-        s, on, d, _ = geom.project(newpts, n["pt"])
-        if 0.3 < d <= NOTCH_SNAP:
-            fixes.append("notch at (%.1f, %.1f) was %.2f mm off the cut line: moved onto it" % (n["pt"][0], n["pt"][1], d))
-            nn.append(dict(n, pt=on))
-        else:
-            if d > NOTCH_SNAP:
-                fails.append("notch at (%.1f, %.1f) is %.1f mm off the cut line: wrong layer or wrong piece?" % (n["pt"][0], n["pt"][1], d))
-            nn.append(dict(n))
-    # notches on the same spot twice
+    if removed:
+        fixes.append("đường may: bỏ %d điểm trùng / móc nhỏ" % removed)
+    int_maps, new_int = {}, []
+    removed = 0
+    for L, line in enumerate(p.internal):
+        if len(line) < 3:
+            new_int.append(list(line))
+            continue
+        tset = {int(k.split(":")[2]) for k in (xt or ()) if k.startswith("i:%d:" % L)}
+        l2, m, _, lg = clean_line(list(line), False, tset)
+        int_maps[L] = m
+        removed += len(line) - len(l2)
+        new_int.append(l2)
+    if removed:
+        fixes.append("đường nội bộ: bỏ %d điểm trùng / móc nhỏ" % removed)
+    q.sew, q.internal = new_sew, new_int
+    q.xturn = _remap_keys(_remap_keys(xt, "s", sew_maps), "i", int_maps) if xt is not None else None
+    q.xgrade = _remap_keys(_remap_keys(dict(p.xgrade), "s", sew_maps), "i", int_maps)
+    # notches. A notch on the sew line whose foot on the cut line already has a notch is a marker of
+    # its own (pleat or stitch point): kept. One without a partner is a cut notch drawn on the wrong
+    # line: moved onto the cut line.
+    on_cut = [n["pt"] for n in p.notches if geom.project(pts, n["pt"])[2] <= ON_LINE]
+    nn, moved, inside, paired = [], [], [], 0
     uniq = []
-    for n in nn:
-        if any(geom.dist(n["pt"], u["pt"]) < 0.3 for u in uniq):
-            fixes.append("notch doubled at (%.1f, %.1f): one removed" % (n["pt"][0], n["pt"][1]))
+    for n in p.notches:
+        if any(geom.dist(n["pt"], u["pt"]) < ON_LINE for u in uniq):
+            fixes.append("bỏ dấu bấm trùng tại (%.1f, %.1f)" % (n["pt"][0], n["pt"][1]))
             continue
         uniq.append(n)
+    for n in uniq:
+        s, on, d, _ = geom.project(pts, n["pt"])
+        if d <= ON_LINE:
+            nn.append(dict(n))
+            continue
+        on_sew = any(geom.project(l, n["pt"], cl)[2] <= ON_LINE
+                     for l, cl in zip(p.sew, p.sew_closed or [True] * len(p.sew)) if len(l) > 1)
+        if on_sew and any(geom.dist(on, c) <= max(3.0, 0.2 * d) for c in on_cut):
+            paired += 1
+            nn.append(dict(n))
+        elif move_notches and (on_sew or d <= NOTCH_SNAP):
+            moved.append(d)
+            nn.append(dict(n, pt=on))
+        else:
+            inside.append(n["pt"])
+            nn.append(dict(n))
+    if moved:
+        fixes.append("dời %d dấu bấm %s ra đường cắt (cách %s mm)" % (
+            len(moved), "từ đường may" if max(moved) > NOTCH_SNAP else "lệch", ", ".join(sorted({"%.1f" % d for d in moved}))))
+    if inside:
+        fails.append("%d dấu bấm nằm giữa chi tiết, không trên đường cắt hay đường may (đầu tiên ở (%.1f, %.1f)): "
+                     "xem lại layer trong CAD" % (len(inside), inside[0][0], inside[0][1]))
+    uniq = nn
     q.notches = uniq
     q.recompute_notch_params()
     if not p.grain:
-        fails.append("no grain line: the measuring axes and the grading directions are unknown")
-    if len(newpts) < 3:
-        fails.append("outline has fewer than 3 points after cleaning")
+        fails.append("không có canh sợi (layer 7): không biết hướng đo và hướng nhảy")
+    if len(pts) < 3:
+        fails.append("đường cắt còn dưới 3 điểm sau khi làm sạch")
     return q, idx, fixes, fails
 
 
-def repair_set(ps):
-    """Repair every piece of every size. In a graded nest a point is removed only if it is degenerate
-    in every size, so that sizes keep the same number of points (point-to-point grading).
+def repair_base(ps, base, move_notches=True):
+    """Repair the base-size pieces of ps (the sizes graded from it are made again).
 
-    Returns (new PatternSet, idx_maps {(name, size): {old: new}}, log rows [{level, piece, size, msg}]).
+    Returns (new PatternSet, idx_maps {(name, base): {old: new}}, rows [{level FIXED|FAIL, piece, size, msg}]).
     """
     out = copy.copy(ps)
     out.pieces = []
-    rows = []
-    maps = {}
-    for name in ps.piece_names():
-        group = ps.by_name(name)
-        counts = {len(p.boundary) for p in group}
-        if len(group) > 1 and len(counts) == 1:
-            # graded nest: common decision per vertex index
-            n = counts.pop()
-            bad = None
-            for p in group:
-                keep, _ = _clean_indices(p.boundary, p.turn)
-                drop = set(range(n)) - set(keep)
-                bad = drop if bad is None else bad & drop
-            only_some = set()
-            for p in group:
-                keep, _ = _clean_indices(p.boundary, p.turn)
-                only_some |= (set(range(n)) - set(keep)) - bad
-            if only_some:
-                rows.append({"level": "WARN", "piece": name, "size": "",
-                             "msg": "points %s are degenerate in some sizes only: left in place (check the grading of these points)"
-                                    % ", ".join(map(str, sorted(only_some)[:15]))})
-            keep = [k for k in range(n) if k not in bad]
-            pos = {o: t for t, o in enumerate(keep)}
-            for p in group:
-                fixes, fails = [], []
-                q = p.transformed(lambda x: x)
-                idx = {o: pos[o] if o in pos else min(range(len(keep)), key=lambda t: geom.dist(p.boundary[keep[t]], p.boundary[o]))
-                       for o in range(n)}
-                q.boundary = [p.boundary[k] for k in keep]
-                q.turn = {idx[k] for k in p.turn}
-                q.grade = {}
-                for k, r in p.grade.items():
-                    q.grade.setdefault(idx[k], r)
-                if bad:
-                    fixes.append("%d duplicate/spike point(s) removed (same in every size): %s" % (len(bad), ", ".join(map(str, sorted(bad)[:15]))))
-                # notches and sew lines as for a single piece
-                q2, _, f2, fl2 = repair_piece(q)
-                q2.boundary, q2.turn, q2.grade = q.boundary, q.turn, q.grade  # keep the common point list
-                q2.recompute_notch_params()
-                fixes += [f for f in f2 if not f.startswith(("duplicate", "spike", "small loop"))]
-                fails += [f for f in fl2 if not f.startswith("outline crosses")]
-                xs = geom.self_intersections(q.boundary)
-                if xs:
-                    fails.append("outline crosses itself near (%.1f, %.1f): fix it in the CAD system" % xs[0][2])
-                for f in fixes:
-                    rows.append({"level": "FIXED", "piece": name, "size": p.size, "msg": f})
-                for f in sorted(set(fails)):
-                    rows.append({"level": "FAIL", "piece": name, "size": p.size, "msg": f})
-                maps[(name, p.size)] = idx
-                out.pieces.append(q2)
-        else:
-            if len(group) > 1:
-                rows.append({"level": "WARN", "piece": name, "size": "",
-                             "msg": "sizes have different point counts %s: each size cleaned on its own" % sorted(counts)})
-            for p in group:
-                q, idx, fixes, fails = repair_piece(p)
-                for f in fixes:
-                    rows.append({"level": "FIXED", "piece": name, "size": p.size, "msg": f})
-                for f in fails:
-                    rows.append({"level": "FAIL", "piece": name, "size": p.size, "msg": f})
-                maps[(name, p.size)] = idx
-                out.pieces.append(q)
+    rows, maps = [], {}
+    for p in ps.pieces:
+        if str(p.size) != str(base):
+            out.pieces.append(p)
+            continue
+        q, idx, fixes, fails = repair_piece(p, move_notches)
+        maps[(p.name, p.size)] = idx
+        rows += [{"level": "FIXED", "piece": p.name, "size": p.size, "msg": f} for f in fixes]
+        rows += [{"level": "FAIL", "piece": p.name, "size": p.size, "msg": f} for f in fails]
+        out.pieces.append(q)
     return out, maps, rows
 
 
@@ -253,5 +297,5 @@ def remap_map(pmap, maps, ps, base):
                     defs[pn] = idx[k]
                 else:
                     d["vertex"] = idx[k]
-                notes.append("%s.%s: vertex %d is now %d after cleaning" % (alias, pn, k, idx[k]))
+                notes.append("%s.%s: điểm %d thành điểm %d sau khi sửa rập" % (alias, pn, k, idx[k]))
     return m, notes

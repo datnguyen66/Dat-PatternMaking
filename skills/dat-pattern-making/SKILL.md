@@ -15,7 +15,8 @@ Mọi phép đo và mọi toạ độ đi qua `scripts/datpm.py` (Python 3.9+, c
 |---|---|
 | **Bước đầu tiên**: đọc rập + bảng thông số, đánh số điểm, đo, kiểm tra trước khi nhảy. Không sửa gì | `datpm.py review rap.dxf --spec thongso.xlsx [--map pom_map.json]` |
 | Đo rập làm việc, so với thông số | `datpm.py check rap.dxf --spec thongso.xlsx --map pom_map.json` |
-| **Nhảy size theo bảng thông số của khách** (có RUL của khách: giữ bước nhảy RUL, chỉ chỉnh size lệch) | `datpm.py grade rap.dxf --spec thongso.xlsx --map pom_map.json [--base M] [--regrade] [--rule-tol 0.05]` |
+| **Nhảy size theo bảng thông số của khách** (tự sửa lỗi vẽ của size gốc trước; có RUL của khách: giữ bước nhảy RUL, chỉ chỉnh size lệch) | `datpm.py grade rap.dxf --spec thongso.xlsx --map pom_map.json [--base M] [--regrade] [--rule-tol 0.05] [--no-fix]` |
+| Đặt tên chi tiết / tên size cho file xuất ra (ngay khi nhảy, hoặc sau đó) | `datpm.py grade ... --piece-names "前片#2=前片,前片=LOT TRUOC" --size-names "00=OO"` hoặc `datpm.py rename rap.dxf --piece-names ... --size-names ...` |
 | Đổi tên chi tiết sang tiếng Việt không dấu (前片 → THANTRUOC) | `datpm.py rename rap.dxf [--name-map ten.json]` |
 | Xem file / đánh số điểm / đọc bảng thông số | `datpm.py inspect rap.dxf`, `datpm.py points rap.dxf [--piece X]`, `datpm.py spec thongso.xlsx` |
 | Tự kiểm tra engine | `datpm.py selftest` |
@@ -36,7 +37,8 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 - **Không bao giờ "sửa" nhảy size bằng cách bỏ nhảy size.** Rập đã có nhiều size thì rập xuất ra phải có **đủ các size đó**, nhảy đúng. Xuất ra chỉ còn size gốc, hoặc mọi size bằng size gốc, là **làm hỏng rập**, không phải sửa. `datpm.py` từ chối ghi những rập như vậy (`GradingLost`): gặp lỗi này thì báo người dùng, không tìm cách lách.
 - Mỗi lần ghi, `datpm.py` **đọc lại file vừa xuất như CAD dựng các size** (DXF + RUL) và so **từng điểm của mọi size** (đường cắt, bấm, đường nội bộ, lỗ khoan, đường may) với hình và số trong báo cáo. Nhật ký ghi "đọc lại khớp từng điểm mọi size, lệch lớn nhất … mm". Không khớp thì báo cáo có dòng LỖI "File xuất ra đọc lại không đúng" và kết luận **CHƯA ĐẠT**: không giao file đó.
 - Chỉ **điểm cần** mới có quy tắc nhảy, ghi đúng layer của nó (ASTM D6673: nhãn `# n` đặt tại điểm, trên layer của điểm): **điểm góc** của đường cắt, **hai đầu và góc** của đường nội bộ, lỗ khoan, và điểm nào mà CAD dời tỷ lệ sẽ lệch quá 0,05 mm (`--rule-tol`). Điểm cong, điểm dọc đường thẳng, bấm nằm đúng tỷ lệ, điểm đường may **không có quy tắc**: CAD tự dời chúng tỷ lệ theo chiều dài giữa hai điểm có quy tắc, nên mở trong Modaris/Gerber/Optitex chỉ thấy ô vuông ở góc, không phải ở từng điểm, rập nhẹ. Các điểm nhảy giống hệt nhau dùng **chung một số quy tắc**. **Không bao giờ gắn quy tắc cho mọi điểm** (bản cũ làm vậy: mỗi đường cong vài chục ô vuông, mở rập rất lag).
-- Skill **không thêm, không bớt điểm** của rập: số điểm, vị trí điểm size gốc giữ nguyên như file của khách.
+- Skill **không thêm điểm** vào rập. Điểm chỉ bị bỏ ở bước **sửa rập gốc** (mục dưới): điểm trùng, móc nhỏ, vòng tự cắt nhỏ, những thứ không phải dáng rập. Ngoài các điểm đó, vị trí mọi điểm size gốc giữ nguyên như file của khách.
+- **Không bao giờ bỏ chi tiết.** Hai chi tiết trùng tên (lót đặt tên giống thân: 前片 và 前片) đều được giữ, cái thứ hai tên `前片#2`; đặt lại tên bằng `--piece-names`. File xuất ra giữ đủ chữ ghi chú trên rập (压线2", 前腰橡筋19"…), loại điểm góc/cong trên đường may và đường nội bộ như file gốc, và không thêm vạch dấu bấm khi file gốc không có.
 - Hình `hinh/chong_size_*.svg` vẽ **từ file đã xuất, đọc lại**, có cả đường nội bộ và lỗ khoan: hình là cái CAD sẽ hiện.
 
 - **Định dạng file xuất ra:**
@@ -58,6 +60,31 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 4. Nhảy sai thật thì chạy lại `grade` (theo RUL của khách, hoặc `--regrade` khi người dùng muốn nhảy lại toàn bộ theo thông số), rồi đọc lại báo cáo. Không bao giờ xoá nhảy size, không tự sửa file.
 5. Báo người dùng chỗ sai là gì (điểm nào, quy tắc nào, size nào) và đã sửa thế nào.
 
+## Sửa rập gốc trước khi nhảy (tự động trong `grade`)
+
+Rập của khách hay xuất từ CAD khác thường có lỗi vẽ **không thấy trên màn hình** nhưng khi nhảy size thì to ra ở **mọi size**: trong Modaris/Optitex thấy vòng lồi lõm, "chi tiết nhỏ mọc ra", đường cong gãy, dấu bấm cắt vào trong chi tiết. `grade` sửa size gốc trước khi nhảy (`scripts/repair.py`) và ghi từng việc vào mục **"Sửa rập gốc trước khi nhảy size"** của báo cáo:
+
+| Lỗi trên rập gốc | Sửa thế nào |
+|---|---|
+| Điểm trùng (hai điểm cách nhau < 0,05 mm) trên đường cắt, đường may, đường nội bộ | Bỏ một điểm; điểm góc được giữ |
+| **Móc nhỏ**: đường đi tới rồi quay lại < 0,6 mm (hay gặp ở đỉnh ly) | Bỏ điểm móc; nếu là điểm góc thì điểm bên cạnh nhận loại điểm góc |
+| Đường cắt tự cắt thành một vòng nhỏ (nằm gọn trong 2 mm) | Cắt bỏ vòng tại giao điểm |
+| Dấu bấm vẽ trên đường may mà ở đường cắt không có dấu bấm tương ứng | Dời ra đường cắt (CAD và máy cắt bấm ở mép vải) |
+| Dấu bấm trên đường may **có** dấu bấm tương ứng ở đường cắt (dấu đánh điểm may ly) | Giữ nguyên: đó là dấu riêng, không phải lỗi |
+| Hai dấu bấm cùng một chỗ | Bỏ một |
+
+- Không điểm nào dời quá chính lỗi đó (dưới 0,6 mm); dáng rập giữ nguyên. File gốc của khách không bị sửa. Số điểm trong map được đánh số lại tự động (`map: FRONT.CF_WAIST: điểm 151 thành điểm 143`).
+- Lỗi **không tự sửa được** vẫn là LỖI và dừng nhảy size: gai nhọn thật (hai cạnh dài, góc < 8°), vòng tự cắt lớn, dấu bấm nằm giữa chi tiết, thiếu canh sợi. Báo người dùng sửa trong CAD.
+- Rập có **RUL của khách** thì không tự bỏ điểm (số điểm phải khớp quy tắc của khách): lỗi được báo để sửa trong CAD.
+- `--no-fix` tắt bước này (chỉ khi người dùng yêu cầu).
+
+**Người dùng nói "nhảy xong có size mọc ra chi tiết nhỏ / vòng lạ / đường cong gãy":** gần như luôn do lỗi vẽ ở rập gốc (móc nhỏ, điểm trùng) hoặc file xuất ra mất loại điểm góc trên đường may/đường ly. Chạy lại `grade --new` bằng bản này: bước sửa rập bỏ móc và điểm trùng, file xuất ra giữ loại điểm góc/cong như rập gốc. Báo cáo ghi lại từng chỗ đã sửa.
+
+## Đặt tên chi tiết và tên size cho file xuất ra
+
+- `--piece-names "前片#2=前片,后片#2=后片,前片=LOT TRUOC,后片=LOT SAU"` và `--size-names "00=OO"` (cho `grade` hoặc `rename`). Viết **tên trong file gốc của khách** bên trái dấu `=`. Các cặp được áp cùng lúc, nên đổi chéo tên (lót và thân) vẫn đúng.
+- Bên trong skill vẫn dùng tên gốc (map đo, bảng thông số dùng tên đó); tên mới chỉ có trong file xuất ra, và được nhớ trong thư mục làm việc cho các lần ghi sau. Hai chi tiết cùng một tên mới thì bị từ chối.
+
 ## Khi được gọi: chạy `review`, rồi hỏi
 
 1. Chạy `review` với file rập và bảng thông số (và map nếu đã có). Lệnh **không sửa gì**.
@@ -67,7 +94,7 @@ Chạy từ thư mục skill: `python scripts/datpm.py ...`. Trên Windows, nế
 ## Quy tắc đồng ý
 
 - **Không nhảy size, không đổi tên khi người dùng chưa đồng ý rõ ràng.** Hỏi kiểm tra không có nghĩa là đồng ý sửa.
-- **Size gốc không bao giờ bị sửa.** `grade` giữ nguyên size gốc. Nếu size gốc lệch thông số, báo người dùng (rập gốc của khách sai) để họ sửa trong CAD hoặc hỏi khách.
+- **Size gốc không bị sửa dáng.** `grade` chỉ sửa lỗi vẽ của size gốc (mục "Sửa rập gốc trước khi nhảy"), không đổi số đo nào. Nếu size gốc lệch thông số, báo người dùng (rập gốc của khách sai) để họ sửa trong CAD hoặc hỏi khách.
 - `grade` **dừng lại** khi kiểm tra trước khi nhảy còn LỖI (gai nhọn, đường viền tự cắt, POM không đo được…), vì nhảy trên rập lỗi sẽ mang lỗi sang mọi size. Chỉ dùng `--force` khi người dùng nói rõ vẫn muốn nhảy.
 
 ## Quy tắc nghề (bắt buộc)

@@ -338,7 +338,16 @@ def verify_roundtrip(want, back, tol=0.1):
                     continue
                 if not pa:
                     continue
-                d, i = max((geom.dist(p, q), i) for i, (p, q) in enumerate(zip(pa, pb)))
+                if what == "notch":
+                    # a notch has no number in the CAD: match each one with the nearest notch read back
+                    left, pairs = list(range(len(pb))), []
+                    for i, p in enumerate(pa):
+                        j = min(left, key=lambda j: geom.dist(p, pb[j]))
+                        left.remove(j)
+                        pairs.append((geom.dist(p, pb[j]), i))
+                    d, i = max(pairs)
+                else:
+                    d, i = max((geom.dist(p, q), i) for i, (p, q) in enumerate(zip(pa, pb)))
                 worst = max(worst, d)
                 if d > tol:
                     probs.append("%s size %s: %s point %d is %.2f mm away from where it should be" % (name, s, what, i, d))
